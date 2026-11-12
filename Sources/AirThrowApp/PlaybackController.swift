@@ -380,6 +380,7 @@ final class PlaybackController: ObservableObject {
     private let integratesWithSystemPlayback: Bool
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private(set) var nowPlayingLanguages = NowPlayingLanguages()
+    let timelinePreviews = TimelinePreviewStore()
     private let nowPlayingArtwork = NowPlayingArtworkLoader()
     private var metricsObserver: (any PlaybackMetricsObserving)?
     private var liveFollowRequested = true
@@ -1988,6 +1989,13 @@ final class PlaybackController: ObservableObject {
                     }
                 }
                 self.player.replaceCurrentItem(with: item)
+                if !source.isLive {
+                    if let prepared = self.preparedMedia, playbackURL.pathExtension.lowercased() == "m3u8" {
+                        self.timelinePreviews.configure(prepared: prepared)
+                    } else {
+                        self.timelinePreviews.configure(url: playbackURL)
+                    }
+                }
                 if self.integratesWithSystemPlayback, !source.isLive {
                     let fileBased = source.delivery != .hls && playbackURL.pathExtension.lowercased() != "m3u8"
                     self.nowPlayingArtwork.load(url: playbackURL, allowVideoFrame: fileBased) { [weak self, weak item] in
@@ -2644,6 +2652,7 @@ final class PlaybackController: ObservableObject {
         metricsObserver?.cancel(); metricsObserver = nil
         liveFollowRequested = true
         mediaItem?.automaticallyPreservesTimeOffsetFromLive = false
+        timelinePreviews.reset()
         nowPlayingArtwork.cancel()
         nowPlayingLanguages = NowPlayingLanguages()
         diagnosticsFormatTask?.cancel(); diagnosticsFormatTask = nil
@@ -2820,6 +2829,7 @@ final class PlaybackController: ObservableObject {
         variantMediaRelay?.stop(); variantMediaRelay = nil
         failureReason = reason
         failure = message ?? reason.message
+        timelinePreviews.reset()
         nowPlayingArtwork.cancel()
         metricsObserver?.cancel()
         mediaItem?.automaticallyPreservesTimeOffsetFromLive = false

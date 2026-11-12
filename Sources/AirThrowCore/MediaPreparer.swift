@@ -261,6 +261,47 @@ public final class PreparedMedia {
     }
     public var usesBoundedCache: Bool { cache != nil }
     public func prepareSeek(at seconds: Double) async throws { try await cache?.prepareSeek(at: seconds) }
+    /// One frame from completed local output only, with no seek, download or production.
+    public func timelinePreview(at seconds: Double) async -> Data? {
+        guard seconds.isFinite, seconds >= 0, let duration = sourceDuration, seconds < duration,
+              let executable = HelperExecutables(environment: ProcessInfo.processInfo.environment)
+                .executable("ffmpeg", override: "AIRTHROW_FFMPEG") else { return nil }
+        let files: [URL]
+        let offset: Double
+        let retainedCache = cache
+        // Retain the workspace while the cancellable helper reads its files.
+        let retainedWorkspace = workspace
+        if let retainedCache {
+            guard let input = retainedCache.timelinePreviewInput(at: seconds) else { return nil }
+            files = input.files; offset = input.offset
+        } else if let retainedWorkspace, url.pathExtension == "m3u8" {
+            guard let playlist = try? HLSPlaylist(directory: retainedWorkspace.directory) else { return nil }
+            var start = 0.0
+            var segmentIndex: Int?
+            for index in playlist.segmentDurations.indices {
+                if seconds < start + playlist.segmentDurations[index] { segmentIndex = index; break }
+                start += playlist.segmentDurations[index]
+            }
+            guard let index = segmentIndex else { return nil }
+            let segment = retainedWorkspace.directory.appendingPathComponent(playlist.segments[index])
+            files = (segment.pathExtension == "m4s"
+                ? [retainedWorkspace.directory.appendingPathComponent(playlist.initialization)] : []) + [segment]
+            offset = seconds - start
+        } else { return nil }
+        defer {
+            if let retainedCache, let segment = files.last { retainedCache.release(segment) }
+            withExtendedLifetime(retainedWorkspace) {}
+        }
+        // concat reads at most this completed segment plus its small initialization.
+        let input = files.count == 1 ? files[0].path : "concat:" + files.map(\.path).joined(separator: "|")
+        return try? await HelperProcess.run(executable: executable, arguments: [
+            "-v", "error", "-nostdin", "-threads", "1", "-protocol_whitelist", "file,concat",
+            "-i", input, "-ss", String(max(0, offset)), "-map", "0:v:0", "-an", "-sn", "-dn",
+            "-vf", "scale=320:180:force_original_aspect_ratio=decrease", "-frames:v", "1",
+            "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"
+        ], timeout: .seconds(2), outputLimit: 512 * 1024)
+    }
+
     public var preparationSpeed: Double? {
         guard isProducing else { return nil }
         return cache?.pacing.speed ?? sequentialPacing.speed
@@ -534,6 +575,7 @@ private struct HLSPlaylist {
     let complete: Bool
     let mediaSequence: Int
     let segmentDurations: [Double]
+    let initialization: String
     /// Completed segment names in playlist order. The first entry is safe to
     /// probe: `-hls_flags temp_file` only publishes atomically renamed files.
     let segments: [String]
@@ -580,6 +622,7 @@ private struct HLSPlaylist {
         count = names.count
         mediaSequence = sequence
         segmentDurations = durations
+        self.initialization = mapName
         segments = names
         complete = lines.contains("#EXT-X-ENDLIST")
     }

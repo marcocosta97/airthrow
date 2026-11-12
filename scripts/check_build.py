@@ -6,7 +6,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 PLAYER_SOURCES = (
     "MediaDiagnostics.swift", "InterfaceCopy.swift", "PlaybackController.swift",
-    "NetworkLibraryModel.swift", "XtreamLibrary.swift", "ReceiverWaitingScreen.swift",
+    "NetworkLibraryModel.swift", "XtreamLibrary.swift", "ReceiverWaitingScreen.swift", "TimelinePreviewStore.swift",
 )
 
 

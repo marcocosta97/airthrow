@@ -432,7 +432,6 @@ private struct PlaybackTimeline: View {
     @Binding var scrubbing: Bool
     let perform: (() throws -> Void) -> Void
     @State private var hoverTime: Double?
-    @State private var hoverX: CGFloat = 0
     @State private var knobWidth: CGFloat = 18
 
     private var status: PlaybackSnapshot { controller.snapshot }
@@ -447,6 +446,12 @@ private struct PlaybackTimeline: View {
         let times = ranges.prefix(3).map { "\(PlaybackFormat.time($0.start))–\(PlaybackFormat.time($0.end))" }.joined(separator: ", ")
         let more = ranges.count > 3 ? ", and \(InterfaceCopy.moreRanges(ranges.count - 3))" : ""
         return "\(label): \(times)\(more)."
+    }
+
+    private func previewX(_ time: Double, width: CGFloat) -> CGFloat {
+        guard let range, range.end > range.start else { return width / 2 }
+        let x = knobWidth / 2 + (time - range.start) / (range.end - range.start) * max(width - knobWidth, 1)
+        return x
     }
 
     var body: some View {
@@ -465,6 +470,9 @@ private struct PlaybackTimeline: View {
                             } else { try controller.seek(scrub) }
                         }
                     }
+                }, onPreviewChanged: { time in
+                    hoverTime = time
+                    controller.timelinePreviews.show(at: status.isLive ? nil : time)
                 })
                 .frame(height: 20)
                 .padding(.top, 8)
@@ -473,31 +481,45 @@ private struct PlaybackTimeline: View {
                 .accessibilityValue(controller.positionLabel(scrubbingTo: scrubbing ? scrub : nil))
                 .accessibilityHint(progressHelp)
                 .help(progressHelp)
-                if PlaybackPolicy.canSeek(status), let hoverTime {
-                    Text(status.isLive ? LivePolicy.positionLabel(status, position: hoverTime) : PlaybackFormat.time(hoverTime))
-                        .font(.caption2.monospacedDigit())
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
-                        .position(x: min(max(hoverX, 24), max(geometry.size.width - 24, 24)), y: 7)
+                if PlaybackPolicy.canSeek(status), let time = scrubbing ? scrub : hoverTime {
+                    TimelinePreviewBubble(previews: controller.timelinePreviews,
+                        time: status.isLive ? LivePolicy.positionLabel(status, position: time) : PlaybackFormat.time(time),
+                        x: previewX(time, width: geometry.size.width), width: geometry.size.width)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let location):
-                    guard PlaybackPolicy.canSeek(status), let range, geometry.size.width > 0 else { hoverTime = nil; return }
-                    let inset = max(knobWidth, 1) / 2
-                    let span = max(geometry.size.width - max(knobWidth, 1), 1)
-                    let x = min(max(location.x, inset), inset + span)
-                    let fraction = (x - inset) / span
-                    hoverX = x
-                    let time = range.start + (range.end - range.start) * fraction
-                    hoverTime = min(max(time, range.start), range.end)
-                case .ended: hoverTime = nil
-                }
+            .onDisappear { controller.timelinePreviews.hide() }
+            .onChange(of: status.state) { _, state in
+                if state == .loading || state == .idle || state == .failed { hoverTime = nil; controller.timelinePreviews.hide() }
             }
         }
+    }
+}
+
+private struct TimelinePreviewBubble: View {
+    @ObservedObject var previews: TimelinePreviewStore
+    let time: String
+    let x: CGFloat
+    let width: CGFloat
+
+    var body: some View {
+        VStack(spacing: 3) {
+            if let image = previews.image {
+                Image(decorative: image, scale: 2)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 160, height: 90)
+                    .background(.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+            }
+            Text(time).font(.caption2.monospacedDigit())
+        }
+        .padding(previews.image == nil ? 3 : 4)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
+        .fixedSize()
+        .position(x: min(max(x, previews.image == nil ? 24 : 84), max(width - (previews.image == nil ? 24 : 84), 84)),
+                  y: previews.image == nil ? 3 : -47)
     }
 }
 

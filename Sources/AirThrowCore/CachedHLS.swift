@@ -187,6 +187,16 @@ final class CachedHLS {
         return index
     }
 
+    /// Read only an already retained chunk; preview requests must never produce media.
+    func timelinePreviewInput(at seconds: Double) -> (files: [URL], offset: Double)? {
+        guard !stopped, seconds.isFinite, seconds >= 0, seconds < duration else { return nil }
+        let index = chunkIndex(at: seconds)
+        guard retained[index] != nil else { return nil }
+        pins[index, default: 0] += 1
+        let names = (fragmented ? [initName(index)] : []) + [segmentName(index)]
+        return (names.map { directory(index).appendingPathComponent($0) }, seconds - starts[index])
+    }
+
     /// The HTTP server holds a pin until its file descriptor has been closed.
     func resource(_ name: String) async throws -> URL {
         guard !stopped else { throw CancellationError() }

@@ -12,6 +12,7 @@ struct SeekProgressSlider: NSViewRepresentable {
     let bounds: ClosedRange<Double>
     let readyRanges: [SeekRange]
     let onEditingChanged: (Bool) -> Void
+    var onPreviewChanged: (Double?) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> ProgressSlider {
@@ -23,6 +24,9 @@ struct SeekProgressSlider: NSViewRepresentable {
         slider.onEditingChanged = { [weak coordinator = context.coordinator, weak slider] editing in
             if editing, let slider { coordinator?.parent.value = slider.doubleValue }
             coordinator?.parent.onEditingChanged(editing)
+        }
+        slider.onPreviewChanged = { [weak coordinator = context.coordinator] time in
+            coordinator?.parent.onPreviewChanged(time)
         }
         return slider
     }
@@ -47,6 +51,7 @@ struct SeekProgressSlider: NSViewRepresentable {
         init(_ parent: SeekProgressSlider) { self.parent = parent }
         @objc func changed(_ slider: ProgressSlider) {
             parent.value = slider.doubleValue
+            if slider.isScrubbing { slider.onPreviewChanged?(slider.doubleValue) }
             if !slider.isScrubbing { parent.onEditingChanged(false) }
         }
     }
@@ -55,13 +60,36 @@ struct SeekProgressSlider: NSViewRepresentable {
 @MainActor final class ProgressSlider: NSSlider {
     private(set) var isScrubbing = false
     var onEditingChanged: ((Bool) -> Void)?
+    var onPreviewChanged: ((Double?) -> Void)?
+    private var previewTracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let previewTracking { removeTrackingArea(previewTracking) }
+        let tracking = NSTrackingArea(rect: bounds,
+            options: [.activeInActiveApp, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(tracking)
+        previewTracking = tracking
+    }
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        guard isEnabled, maxValue > minValue else { onPreviewChanged?(nil); return }
+        let knob = (cell as? NSSliderCell)?.knobRect(flipped: isFlipped).width ?? 18
+        let x = convert(event.locationInWindow, from: nil).x
+        let fraction = min(max((x - knob / 2) / max(bounds.width - knob, 1), 0), 1)
+        onPreviewChanged?(minValue + fraction * (maxValue - minValue))
+    }
+    override func mouseExited(with event: NSEvent) { if !isScrubbing { onPreviewChanged?(nil) } }
+
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
         isScrubbing = true
         onEditingChanged?(true)
+        mouseMoved(with: event)
         super.mouseDown(with: event)
         isScrubbing = false
         onEditingChanged?(false)
+        if let window, !bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) { onPreviewChanged?(nil) }
     }
 }
 
