@@ -4,11 +4,13 @@ import Foundation
 public struct AudioProcessingOptions: Sendable, Equatable {
     public let delaySeconds: Double
     public let nightMode: Bool
-    public var isActive: Bool { delaySeconds != 0 || nightMode }
+    public let binaural: Bool
+    public var isActive: Bool { delaySeconds != 0 || nightMode || binaural }
 
-    public init(delaySeconds: Double = 0, nightMode: Bool = false) {
+    public init(delaySeconds: Double = 0, nightMode: Bool = false, binaural: Bool = false) {
         self.delaySeconds = delaySeconds.isFinite ? min(3, max(-3, delaySeconds)) : 0
         self.nightMode = nightMode
+        self.binaural = binaural
     }
 
     func filter(relativeStart: Double, duration: Double) -> String {

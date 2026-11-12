@@ -43,6 +43,11 @@ struct AboutView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            Link(destination: URL(string: "https://sound.media.mit.edu/resources/KEMAR.html")!) {
+                Text("KEMAR HRTF data: Bill Gardner and Keith Martin\n© 1994 MIT Media Laboratory")
+                    .font(.caption2)
+                    .multilineTextAlignment(.center)
+            }
         }
         .padding(.horizontal, 28)
         .padding(.top, 28)

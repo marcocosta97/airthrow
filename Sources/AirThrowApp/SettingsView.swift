@@ -139,7 +139,7 @@ struct SettingsView: View {
                     Text("Compatible").tag(PreparedAudioMode.compatible.rawValue)
                     Text("Lossless (FLAC)").tag(PreparedAudioMode.lossless.rawValue)
                 }
-                Text("Compatible preserves supported FLAC and Dolby tracks and provides AAC stereo. Lossless also converts other supported audio to FLAC. Applies to the next prepared video.")
+                Text("Compatible preserves supported FLAC and Dolby tracks and provides AAC stereo. Lossless also converts other supported audio to FLAC. Binaural headphones use AAC stereo. Applies to the next prepared video.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Toggle("Avoid video re-encoding", isOn: Binding(

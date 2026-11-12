@@ -169,6 +169,14 @@ jobs:
         if: matrix.group == 'preparation'
         run: python3 scripts/bitmap-subtitle-checks.py
 
+      - name: Binaural downmix and progressive continuity
+        if: matrix.group == 'preparation'
+        run: python3 scripts/binaural-downmix-checks.py
+
+      - name: Combined OCR and audio processing
+        if: matrix.group == 'preparation'
+        run: python3 scripts/combined-media-options-checks.py
+
       - name: Timeline previews and cancellation
         if: matrix.group == 'controller'
         run: python3 scripts/timeline-preview-checks.py

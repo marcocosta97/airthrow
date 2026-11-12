@@ -859,7 +859,18 @@ public struct MediaPreparer: Sendable {
                                      enhancement: source.enhancement, appleProcessing: usesAppleProcessing,
                                      preserveSurround: !usesAppleProcessing && !source.audioProcessing.isActive,
                                      forceAudioConversion: source.audioProcessing.isActive, preserveFLAC: !source.isLive,
-                                     losslessAudio: preferences.audioMode == .lossless)
+                                     losslessAudio: preferences.audioMode == .lossless && !source.audioProcessing.binaural,
+                                     binaural: source.audioProcessing.binaural)
+            if source.audioProcessing.binaural {
+                guard audioInput.format.format_name != "hls" else {
+                    throw AppFailure(.unsupportedOperation, "Binaural headphones require file-based audio. HLS streams are not supported.")
+                }
+                let filters = try await HelperProcess.run(executable: ffmpeg, arguments: ["-hide_banner", "-filters"], timeout: .seconds(8), outputLimit: 128 * 1024)
+                let names = Set(String(decoding: filters, as: UTF8.self).split(separator: "\n").compactMap { $0.split(whereSeparator: \.isWhitespace).dropFirst().first.map(String.init) })
+                guard ["headphone", "amovie", "pan", "aresample", "alimiter"].allSatisfy(names.contains) else {
+                    throw AppFailure(.unsupportedOperation, "This FFmpeg installation lacks the filters required for binaural headphones.")
+                }
+            }
             if mode == .progressiveHLS, plan.losslessAudio || source.audioProcessing.isActive, plan.audio.codec_name == "flac",
                plan.audio.fixedFLACBlockSamples == nil {
                 throw AppFailure(.unsupportedOperation, "This FLAC stream has no fixed sample grid for progressive preparation. Use Prepare the whole file before playback as the compatibility backup.")
@@ -963,6 +974,7 @@ public struct MediaPreparer: Sendable {
             if !bounded { try validateSequentialCopySize() }
             await onPlan?(plan.path)
             let workspace = try PreparationWorkspace()
+            if source.audioProcessing.binaural { try BinauralDownmix.writeResponses(in: workspace.directory) }
             let space = try FileManager.default.attributesOfFileSystem(forPath: workspace.directory.path)
             let liveLimit = min(maximumBytes, 512 * 1024 * 1024)
             // A budget is a ceiling, not a reservation of all those bytes.
@@ -1047,7 +1059,10 @@ public struct MediaPreparer: Sendable {
                 if source.audioProcessing.isActive, let duration = videoDuration {
                     let audioStart = Double(plan.audio.start_time ?? audioInput.format.start_time ?? "") ?? 0
                     let videoStart = Double(plan.video.start_time ?? "") ?? 0
-                    arguments += ["-af", source.audioProcessing.filter(relativeStart: audioStart - videoStart, duration: duration)]
+                    let filter = source.audioProcessing.filter(relativeStart: audioStart - videoStart, duration: duration)
+                    arguments += ["-af", source.audioProcessing.binaural
+                        ? try BinauralDownmix.graph(after: [filter], layout: plan.audio.channel_layout, count: plan.audio.channels, directory: workspace.directory)
+                        : filter]
                 }
                 if mode == .completeFile && (!subtitleTracks.isEmpty || externalSubtitles != nil) {
                     arguments += ["-c:s", "mov_text"]
@@ -1699,7 +1714,7 @@ public struct MediaPreparer: Sendable {
                 renditions.append(.init(prefix: "audio1", label: "Lossless", language: plan.audio.tags?.language, subtitle: false,
                                         codec: "flac", channels: plan.audio.channels, primary: true))
             }
-            renditions.append(.init(prefix: "audio0", label: "AAC Stereo", language: plan.audio.tags?.language, subtitle: false,
+            renditions.append(.init(prefix: "audio0", label: source.audioProcessing.binaural ? "Binaural Headphones" : "AAC Stereo", language: plan.audio.tags?.language, subtitle: false,
                                     codec: "aac", channels: plan.losslessAudio ? 2 : min(2, plan.audio.channels ?? 2), primary: !plan.losslessAudio))
         } else if plan.stereoFallback != nil {
             renditions.append(.init(prefix: "audio0", label: "AAC Stereo", language: plan.audio.tags?.language, subtitle: false))
@@ -1906,7 +1921,9 @@ public struct MediaPreparer: Sendable {
         let frame = lossless ? 4096.0 : 1024.0
         func edge(_ seconds: Double) -> Int64 { Int64(max(0, ceil(seconds * Double(rate) / frame - 1e-7))) * Int64(frame) }
         let first = edge(start), end = edge(start + length)
-        let preroll = Int64(ceil(0.3 * Double(rate) / frame)) * Int64(frame)
+        // FIR history is under 4 ms; the night compressor needs several release periods after a seek.
+        let history = source.audioProcessing.binaural && source.audioProcessing.nightMode ? 1.5 : 0.3
+        let preroll = Int64(ceil(history * Double(rate) / frame)) * Int64(frame)
         let decode = max(0, first - preroll)
         let origin = Double(timeline.cuts[0].pts) * timeline.videoTimeBase
         let inputOffset = origin - timeline.sourceStart
@@ -1937,6 +1954,8 @@ public struct MediaPreparer: Sendable {
             filters.append("asetpts=N/SR/TB+STARTPTS")
         }
         filters.append("asetpts=PTS-\(MediaClock.seconds(origin))/TB+\(MediaClock.seconds(audioOffset + delay))/TB")
+        let beforeDownmix = filters
+        filters = []
         if source.audioProcessing.nightMode {
             filters += ["acompressor=threshold=0.125:ratio=4:attack=20:release=250:makeup=2", "alimiter=limit=0.8:level=0:latency=1"]
         }
@@ -1944,7 +1963,13 @@ public struct MediaPreparer: Sendable {
         // first_pts uses input samples; normalize the rate before applying the output cut grid.
         if Int(plan.audio.sample_rate ?? "") != rate { filters.append("aresample=\(rate)") }
         filters += ["aresample=\(rate):first_pts=\(decode)", "apad=pad_len=\(padding)"]
-        args += ["-af", filters.joined(separator: ","), "-ar", String(rate), "-frames:a", String((end - decode) / Int64(frame)),
+        let filter = source.audioProcessing.binaural
+            ? try BinauralDownmix.graph(before: beforeDownmix, after: filters, layout: plan.audio.channel_layout,
+                                       count: plan.audio.channels, directory: workspace.directory)
+            : (beforeDownmix + filters).joined(separator: ",")
+        // Keep AAC's lookahead beyond the published edge; the bitstream filter drops those packets.
+        let lookahead: Int64 = lossless ? 0 : 2
+        args += ["-af", filter, "-ar", String(rate), "-frames:a", String((end - decode) / Int64(frame) + lookahead),
                  "-bsf:a", "noise=amount=0:drop='lt(pts,\(first))+gte(pts,\(end))'",
                  "-avoid_negative_ts", "disabled", "-output_ts_offset", "10",
                  "-hls_segment_options", "use_editlist=0:movflags=+frag_discont:avoid_negative_ts=disabled",
@@ -2543,7 +2568,8 @@ public struct MediaPreparer: Sendable {
     private static func plan(videoInput: Probe, audioInput: Probe, separateAudio: Bool,
                              policy: ConversionPolicy, enhancement: VideoEnhancement,
                              appleProcessing: Bool = false, preserveSurround: Bool = true,
-                             forceAudioConversion: Bool = false, preserveFLAC: Bool = false, losslessAudio: Bool = false) throws -> PreparationPlan {
+                             forceAudioConversion: Bool = false, preserveFLAC: Bool = false, losslessAudio: Bool = false,
+                             binaural: Bool = false) throws -> PreparationPlan {
         // A Dolby Vision enhancement layer muxed as its own track (profile 7
         // dual-track files) is never a candidate: it has no base layer of its
         // own and isn't a displayable picture.
@@ -2568,7 +2594,17 @@ public struct MediaPreparer: Sendable {
             throw AppFailure(.unsupportedOperation, "This audio format cannot be preserved as lossless FLAC. Choose Compatible audio to use AAC stereo.")
         }
         var usesLossless = false
-        if preserveSurround, let dolby {
+        if binaural {
+            guard let surround = audioInput.streams.first(where: {
+                $0.convertibleAudio && (try? BinauralDownmix.channels(layout: $0.channel_layout, count: $0.channels)) != nil
+            }) else {
+                throw BinauralDownmix.unsupportedLayout
+            }
+            audio = surround
+            audioAction = .convert
+            stereoFallback = nil
+            stereoFallbackAction = nil
+        } else if preserveSurround, let dolby {
             audio = dolby
             audioAction = .copy
             if let aac, aac.index != dolby.index {
@@ -2600,6 +2636,9 @@ public struct MediaPreparer: Sendable {
             throw PreparationFailure.unsupported
         }
         let videoAction: TrackAction = enhancement == .original && video.copyableVideo ? .copy : .convert
+        guard !binaural || videoAction == .copy else {
+            throw AppFailure(.unsupportedOperation, "Binaural headphones require Original video that can be copied without re-encoding.")
+        }
         guard videoAction == .copy || policy == .allowVideo else {
             throw PreparationFailure.videoConversionRequired(height: video.height, frameRate: video.frameRate)
         }
@@ -2868,7 +2907,7 @@ public struct MediaPreparer: Sendable {
             options = try Self.inputOptions(headers: headers, hls: hls)
         }
         let arguments = ["-v", "error"] + options + ["-show_data", "-show_entries",
-            "format=duration,size,format_name,start_time:stream=time_base,start_time,index,codec_type,codec_name,has_b_frames,codec_tag_string,pix_fmt,width,height,profile,channels,sample_rate,bits_per_raw_sample,extradata,color_range,color_transfer,color_primaries,color_space,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data:stream_tags=language,title"
+            "format=duration,size,format_name,start_time:stream=time_base,start_time,index,codec_type,codec_name,has_b_frames,codec_tag_string,pix_fmt,width,height,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,extradata,color_range,color_transfer,color_primaries,color_space,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data:stream_tags=language,title"
                 + (inspectClocks ? ":packet=stream_index,pts,dts" : ""),
             "-of", "json", "-i", isLocal ? url.path : url.absoluteString]
         let data = try await runProbe(executable: executable, arguments: arguments,
@@ -3042,6 +3081,7 @@ public struct MediaPreparer: Sendable {
         let height: Int?
         let profile: String?
         let channels: Int?
+        let channel_layout: String?
         let sample_rate: String?
         let bits_per_raw_sample: String?
         let extradata: String?

@@ -20,6 +20,7 @@ struct VideoMenuView: View {
     @SwiftUI.State private var draftAudioDelay = 0.0
     @SwiftUI.State private var draftNightMode = false
     @SwiftUI.State private var draftRecognizeImages = false
+    @SwiftUI.State private var draftBinaural = false
     @SwiftUI.State private var draftSourceIDs: [String] = []
     private var status: PlaybackSnapshot { controller.snapshot }
     private var sources: [SourceOptionSnapshot] { status.sources ?? [] }
@@ -94,7 +95,7 @@ struct VideoMenuView: View {
             || draftRecognizeImages != controller.recognizeImageSubtitles
     }
     private var draftProcessing: AudioProcessingOptions {
-        AudioProcessingOptions(delaySeconds: draftAudioDelay, nightMode: draftNightMode)
+        AudioProcessingOptions(delaySeconds: draftAudioDelay, nightMode: draftNightMode, binaural: draftBinaural)
     }
 
     private var outputHelp: String {
@@ -227,6 +228,14 @@ struct VideoMenuView: View {
                 Toggle("Night mode", isOn: $draftNightMode)
                     .toggleStyle(.checkbox)
                     .disabled(isLive || draftAction != .original)
+                Toggle("Binaural headphones", isOn: $draftBinaural)
+                    .toggleStyle(.checkbox)
+                    .disabled(isLive || draftAction != .original)
+                    .help("Measured virtual speakers for labelled 5.1 or 7.1 tracks. Produces AAC stereo for headphones; spatial effect varies by listener.")
+                if draftBinaural {
+                    Text("Headphones only · 5.1 / 7.1 → AAC stereo")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text("File-based video at Original quality. Re-encodes audio in a rolling cache; positive delay plays audio later.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -347,6 +356,7 @@ struct VideoMenuView: View {
         draftAudioDelay = controller.audioProcessing.delaySeconds
         draftNightMode = controller.audioProcessing.nightMode
         draftRecognizeImages = controller.recognizeImageSubtitles
+        draftBinaural = controller.audioProcessing.binaural
         draftSourceIDs = sources.map(\.id)
     }
 
