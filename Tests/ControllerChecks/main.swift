@@ -251,6 +251,14 @@ struct ControllerChecks {
         try check(queueController.snapshot.title == "jNQXAC9IVRw", "Next did not resolve near playback time")
         try queueController.previous()
         try await waitForQueue(1)
+        try queueController.selectQueueItem(at: 2)
+        try await waitForQueue(2)
+        try check(queueController.player.rate == 0, "Queue row selection changed paused playback intent")
+        try queueController.selectQueueItem(at: 0)
+        try check(queueController.snapshot.queue?.items[0].state == .skipped && queueController.player.currentItem == nil,
+                  "Selected unavailable item was not skipped safely")
+        do { try queueController.selectQueueItem(at: 99); try check(false, "Invalid queue index was accepted") }
+        catch let error as AppFailure { try check(error.code == .invalidRequest, "Invalid queue index had the wrong error") }
         queueController.stop()
         try check(queueController.snapshot.queue == nil && queueController.player.currentItem == nil,
                   "Stop did not clear the queue and player item")
@@ -554,6 +562,66 @@ struct ControllerChecks {
         print("PASS Stop cancels a pending handoff rewind")
         let qualityPlayer = HandoffPlayer()
         let qualityLoads = QualityLoads()
+        let resumeSuite = "airthrow-resume-checks-" + UUID().uuidString
+        let resumeDefaults = UserDefaults(suiteName: resumeSuite)!
+        defer { resumeDefaults.removePersistentDomain(forName: resumeSuite) }
+        let resumeStore = MediaHistoryStore(defaults: resumeDefaults, credentials: MemoryMediaHistoryCredentials())
+        let resumeURL = URL(string: base + "/long-video.mp4")!
+        let resumeID = resumeStore.record(resumeURL, title: "Resume fixture", kind: .video)!
+        resumeStore.updatePlayback(resumeID, position: 20, duration: 60)
+        let resumePlayer = HandoffPlayer()
+        let resumeController = PlaybackController(player: resumePlayer, historyStore: resumeStore,
+            playbackDefaults: resumeDefaults, prepareSource: nil, integratesWithSystemPlayback: false)
+        defer { resumeController.shutdown() }
+        func waitForResume(_ state: PlaybackState) async throws {
+            let deadline = Date().addingTimeInterval(12)
+            while Date() < deadline {
+                resumeController.refresh()
+                if resumeController.snapshot.state == state { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try check(false, "Resume did not settle in the expected state")
+        }
+        try resumeController.selectHistoryEntry(resumeID)
+        try await waitForResume(.awaitingReceiver)
+        try check(resumePlayer.currentTime().seconds == 20 && resumePlayer.rate == 0,
+                  "History did not restore a persisted finite position while remaining paused")
+        resumePlayer.handoff(at: 20, replies: [.restored])
+        resumePlayer.pause()
+        resumeController.refresh()
+        try await waitForResume(.ready)
+        try resumeController.play()
+        resumePlayer.handoff(at: 25, replies: [.restored])
+        resumeController.pause()
+        try check(resumeStore.entries.first?.playbackPosition == 25, "Pause did not flush the current checkpoint")
+        resumePlayer.handoff(at: 30, replies: [.restored])
+        resumeController.refresh()
+        try check(resumeStore.entries.first?.playbackPosition == 25, "Periodic checkpoints were not throttled")
+        resumeController.stop()
+        try check(MediaHistoryStore(defaults: resumeDefaults, credentials: MemoryMediaHistoryCredentials()).entries.first?.playbackPosition == 30,
+                  "Stop did not flush playback position for the next launch")
+        try resumeController.selectHistoryEntry(resumeID)
+        try await waitForResume(.ready)
+        try check(resumePlayer.currentTime().seconds == 30 && resumePlayer.rate == 0,
+                  "Reopening after Stop lost the saved position or autoplayed")
+        try resumeController.play()
+        resumePlayer.handoff(at: 59, replies: [.restored])
+        resumeController.pause()
+        try check(resumeStore.entries.first?.playbackPosition == nil, "Nearly completed playback retained a resume point")
+        resumeController.stop()
+        resumeStore.updatePlayback(resumeID, position: 20, duration: 60)
+        resumeController.setAutoplayVideos(true)
+        try resumeController.selectHistoryEntry(resumeID)
+        try await waitForResume(.playing)
+        try check(resumePlayer.currentTime().seconds == 20 && resumePlayer.rate == 1,
+                  "Autoplay restarted at zero instead of the saved position")
+        NotificationCenter.default.post(name: endedNotification, object: resumePlayer.currentItem)
+        try await Task.sleep(for: .milliseconds(100))
+        resumeController.stop()
+        try check(resumeStore.entries.first?.playbackPosition == nil,
+                  "A completed item regained its checkpoint during Stop")
+        print("PASS persistent resume restores pause/autoplay intent, flushes Pause/Stop, throttles writes and clears completed positions")
+
         let qualityURL = URL(string: base + "/long-video.mp4")!
         let qualityController = PlaybackController(player: qualityPlayer, resolveCandidates: { _ in
             if await qualityLoads.next() == 4 { try await Task.sleep(for: .seconds(35)) }

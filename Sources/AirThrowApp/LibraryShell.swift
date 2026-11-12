@@ -313,7 +313,9 @@ struct LibraryShell: View {
         switch controller.inspectorPage {
         case .playlist:
             if let queue = controller.snapshot.queue {
-                PlaylistView(queue: queue)
+                PlaylistView(queue: queue) { index in
+                    controller.perform { try controller.selectQueueItem(at: index) }
+                }
             } else {
                 ContentUnavailableView {
                     Label("Nothing queued", systemImage: "list.bullet")

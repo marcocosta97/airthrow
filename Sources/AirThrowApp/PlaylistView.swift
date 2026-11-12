@@ -12,7 +12,9 @@ struct PlaylistPanel: View {
         VStack(spacing: 0) {
             if controller.inspectorPage == .playlist, let queue = controller.snapshot.queue {
                 InspectorHeader(title: "Queue", back: nil)
-                PlaylistView(queue: queue)
+                PlaylistView(queue: queue) { index in
+                    controller.perform { try controller.selectQueueItem(at: index) }
+                }
             } else if controller.inspectorPage == .xtream, let library = controller.xtreamLibrary {
                 XtreamPanel(library: library, controller: controller).equatable()
             } else if controller.inspectorPage == .channels, controller.iptvCatalog != nil {
@@ -30,6 +32,7 @@ struct PlaylistPanel: View {
 
 struct PlaylistView: View {
     let queue: PlaybackQueueSnapshot
+    let selectItem: (Int) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -44,23 +47,27 @@ struct PlaylistView: View {
 
             ScrollViewReader { proxy in
                 List(Array(queue.items.enumerated()), id: \.offset) { index, item in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(index + 1)")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 20, alignment: .trailing)
-                        Text(item.title)
-                            .help(item.title)
-                            .lineLimit(2)
-                            .foregroundStyle(item.state == .skipped ? .secondary : .primary)
-                        Spacer(minLength: 0)
-                        if item.state != .pending {
-                            Image(systemName: item.state == .current ? "play.fill" : "exclamationmark.circle")
-                                .foregroundStyle(item.state == .current ? Color.accentColor : .secondary)
-                                .accessibilityHidden(true)
+                    Button { selectItem(index) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("\(index + 1)")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 20, alignment: .trailing)
+                            Text(item.title)
+                                .help(item.title)
+                                .lineLimit(2)
+                                .foregroundStyle(item.state == .skipped ? .secondary : .primary)
+                            Spacer(minLength: 0)
+                            if item.state != .pending {
+                                Image(systemName: item.state == .current ? "play.fill" : "exclamationmark.circle")
+                                    .foregroundStyle(item.state == .current ? Color.accentColor : .secondary)
+                                    .accessibilityHidden(true)
+                            }
                         }
+                        .contentShape(Rectangle())
+                        .padding(.vertical, 3)
                     }
-                    .padding(.vertical, 3)
+                    .buttonStyle(.plain)
                     .accessibilityElement(children: .combine)
                     .accessibilityValue(item.state == .current ? "Now playing" : item.state == .skipped ? "Skipped" : "Not yet played")
                     .id(index)

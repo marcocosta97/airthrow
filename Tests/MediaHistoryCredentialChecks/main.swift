@@ -34,6 +34,38 @@ private struct Failure: Error { let message: String }
         defer { defaults.removePersistentDomain(forName: suite) }
         let historyCredentials = MemoryMediaHistoryCredentials()
         let store = MediaHistoryStore(defaults: defaults, credentials: historyCredentials)
+        let resumeURL = URL(string: "https://fixture.example/resume.mp4")!
+        let resumeID = store.record(resumeURL, title: "Resume", kind: .video)!
+        try check(store.updatePlayback(resumeID, position: 120, duration: 600), "Finite playback creates a checkpoint")
+        let restoredResume = MediaHistoryStore(defaults: defaults, credentials: historyCredentials)
+        try check(restoredResume.entries.first?.playbackPosition == 120 && restoredResume.entries.first?.playbackDuration == 600,
+                  "Resume position and duration survive recreation")
+        store.markOpened(resumeID); store.rename(resumeID, title: "Renamed")
+        store.record(resumeURL, title: "Reopened", kind: .video)
+        try check(store.entries.first?.playbackPosition == 120, "Recency, renaming and reopening preserve resume metadata")
+        try check(!store.updatePlayback(resumeID, position: 120, duration: 600), "Unchanged checkpoints do not rewrite history")
+        for position in [Double.nan, .infinity, -1, 0, 4, 580, 600, 700] {
+            store.updatePlayback(resumeID, position: 120, duration: 600)
+            store.updatePlayback(resumeID, position: position, duration: 600)
+            try check(store.entries.first?.playbackPosition == nil, "Invalid, initial and nearly completed positions clear the checkpoint")
+        }
+        store.updatePlayback(resumeID, position: 120, duration: 600)
+        store.updatePlayback(resumeID, position: 120, duration: 600, isLive: true)
+        try check(store.entries.first?.playbackPosition == nil, "Live playback clears resume metadata")
+        store.updatePlayback(resumeID, position: 120, duration: .infinity)
+        try check(store.entries.first?.playbackPosition == nil, "An unknown or unbounded duration is not resumable")
+        let resumeLegacyData = try JSONEncoder().encode(store.entries)
+        var resumeLegacy = try JSONSerialization.jsonObject(with: resumeLegacyData) as! [[String: Any]]
+        resumeLegacy[0].removeValue(forKey: "playbackPosition"); resumeLegacy[0].removeValue(forKey: "playbackDuration")
+        defaults.set(try JSONSerialization.data(withJSONObject: resumeLegacy), forKey: "mediaHistory.v1")
+        try check(MediaHistoryStore(defaults: defaults, credentials: historyCredentials).entries.first?.id == resumeID,
+                  "History without resume fields remains readable")
+        resumeLegacy[0]["playbackPosition"] = "invalid"; resumeLegacy[0]["playbackDuration"] = 600
+        defaults.set(try JSONSerialization.data(withJSONObject: resumeLegacy), forKey: "mediaHistory.v1")
+        let invalidResume = MediaHistoryStore(defaults: defaults, credentials: historyCredentials)
+        try check(invalidResume.entries.first?.id == resumeID && invalidResume.entries.first?.playbackPosition == nil,
+                  "Malformed resume metadata does not discard valid history")
+        store.clear()
         let signed = URL(string: "https://fixture.example/")!.appendingPathComponent("video.mp4").appending(queryItems: [URLQueryItem(name: "token", value: "a+b&c")])
         store.record(signed, title: "Signed video", kind: .video)
         let savedID = store.entries[0].id
@@ -145,6 +177,12 @@ private struct Failure: Error { let message: String }
         try check(counting.writes == writes && counting.reads == reads && recent.entries.first?.id == first.id
                   && recent.entries.first?.isPinned == true && recent.entries.first?.credentialReference == first.credentialReference,
                   "Reopening history updates recency without reading or rewriting any account credentials")
+        let protectedVideo = URL(string: "https://fixture.example/video.mp4?username=synthetic&password=synthetic")!
+        let protectedID = recent.record(protectedVideo, title: "Protected fixture", kind: .video)!
+        let checkpointReads = counting.reads, checkpointWrites = counting.writes
+        recent.updatePlayback(protectedID, position: 120, duration: 600)
+        try check(counting.reads == checkpointReads && counting.writes == checkpointWrites,
+                  "Numeric playback checkpoints never access source credentials")
         store.record(url, title: "Provider", kind: .xtream)
         let entry = store.entries[0]
         let reference = entry.credentialReference!

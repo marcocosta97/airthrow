@@ -9,15 +9,19 @@ public struct MediaHistoryEntry: Codable, Identifiable, Equatable, Sendable {
     public let kind: Kind
     public let openedAt: Date
     public var isPinned: Bool
+    public var playbackPosition: Double?
+    public var playbackDuration: Double?
     public var location: String { url.isFileURL ? url.lastPathComponent : (url.host ?? "") }
 
-    public init(id: UUID, url: URL, title: String, kind: Kind, openedAt: Date, isPinned: Bool = false, credentialReference: String? = nil) {
+    public init(id: UUID, url: URL, title: String, kind: Kind, openedAt: Date, isPinned: Bool = false, credentialReference: String? = nil, playbackPosition: Double? = nil, playbackDuration: Double? = nil) {
         self.credentialReference = credentialReference
         self.id = id; self.url = url; self.title = title; self.kind = kind
         self.openedAt = openedAt; self.isPinned = isPinned
+        self.playbackPosition = kind == .video ? Self.resumePosition(playbackPosition, duration: playbackDuration) : nil
+        self.playbackDuration = self.playbackPosition == nil ? nil : playbackDuration
     }
 
-    private enum CodingKeys: String, CodingKey { case id, url, title, kind, openedAt, isPinned, credentialReference }
+    private enum CodingKeys: String, CodingKey { case id, url, title, kind, openedAt, isPinned, credentialReference, playbackPosition, playbackDuration }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(UUID.self, forKey: .id)
@@ -28,6 +32,16 @@ public struct MediaHistoryEntry: Codable, Identifiable, Equatable, Sendable {
         openedAt = try values.decode(Date.self, forKey: .openedAt)
         // Existing saved history predates pins.
         isPinned = try values.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        let position = try? values.decodeIfPresent(Double.self, forKey: .playbackPosition)
+        let duration = try? values.decodeIfPresent(Double.self, forKey: .playbackDuration)
+        playbackPosition = kind == .video ? Self.resumePosition(position, duration: duration) : nil
+        playbackDuration = playbackPosition == nil ? nil : duration
+    }
+    public static func resumePosition(_ position: Double?, duration: Double?) -> Double? {
+        guard let position, let duration, position.isFinite, duration.isFinite,
+              duration > 0, duration <= 31_536_000, position >= 5,
+              position < duration - min(30, duration * 0.05) else { return nil }
+        return position
     }
 }
 
@@ -105,7 +119,8 @@ public final class MediaHistoryStore {
         let displayTitle = preservingExistingTitle ? (previous?.title ?? proposedTitle) : proposedTitle
         entries.removeAll { $0.id == previous?.id }
         entries.insert(MediaHistoryEntry(id: id, url: storedURL, title: displayTitle,
-                                         kind: kind, openedAt: Date(), isPinned: previous?.isPinned ?? false, credentialReference: reference), at: 0)
+                                         kind: kind, openedAt: Date(), isPinned: previous?.isPinned ?? false, credentialReference: reference,
+                                         playbackPosition: previous?.playbackPosition, playbackDuration: previous?.playbackDuration), at: 0)
         let sorted = entries.sorted(by: Self.precedes)
         entries = Array(sorted.prefix(Self.maximumEntries))
         deleteCredentials(for: Array(sorted.dropFirst(Self.maximumEntries)))
@@ -137,7 +152,8 @@ public final class MediaHistoryStore {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         let entry = entries[index]
         entries[index] = MediaHistoryEntry(id: entry.id, url: entry.url, title: entry.title,
-            kind: entry.kind, openedAt: Date(), isPinned: entry.isPinned, credentialReference: entry.credentialReference)
+            kind: entry.kind, openedAt: Date(), isPinned: entry.isPinned, credentialReference: entry.credentialReference,
+            playbackPosition: entry.playbackPosition, playbackDuration: entry.playbackDuration)
         entries.sort(by: Self.precedes)
         persist()
     }
@@ -148,8 +164,22 @@ public final class MediaHistoryStore {
         guard !clean.isEmpty, let index = entries.firstIndex(where: { $0.id == id }) else { return }
         let entry = entries[index]
         entries[index] = MediaHistoryEntry(id: entry.id, url: entry.url, title: clean,
-            kind: entry.kind, openedAt: entry.openedAt, isPinned: entry.isPinned, credentialReference: entry.credentialReference)
+            kind: entry.kind, openedAt: entry.openedAt, isPinned: entry.isPinned, credentialReference: entry.credentialReference,
+            playbackPosition: entry.playbackPosition, playbackDuration: entry.playbackDuration)
         persist()
+    }
+
+    /// Checkpoints contain numeric metadata only and never retrieve source credentials.
+    @discardableResult
+    public func updatePlayback(_ id: UUID, position: Double?, duration: Double?, isLive: Bool = false) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].kind == .video else { return false }
+        let position = isLive ? nil : MediaHistoryEntry.resumePosition(position, duration: duration)
+        let duration = position == nil ? nil : duration
+        guard entries[index].playbackPosition != position || entries[index].playbackDuration != duration else { return false }
+        entries[index].playbackPosition = position
+        entries[index].playbackDuration = duration
+        persist()
+        return true
     }
 
     public func remove(_ id: UUID) {

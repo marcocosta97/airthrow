@@ -213,6 +213,8 @@ final class PlaybackController: ObservableObject {
     }
 
     private var pendingHistoryURL: URL?
+    private var playbackHistoryID: UUID?
+    private var lastHistoryCheckpoint: ContinuousClock.Instant?
     private var iptvImportTask: Task<Void, Never>?
     private var iptvImportID = UUID()
     private let loadIPTVCatalog: @Sendable (URL) async throws -> IPTVCatalog
@@ -655,7 +657,34 @@ final class PlaybackController: ObservableObject {
         publishHistoryChange()
     }
     private func recordHistory(_ url: URL, title: String, kind: MediaHistoryEntry.Kind) {
-        historyStore.record(url, title: title, kind: kind); publishHistoryChange()
+        let id = historyStore.record(url, title: title, kind: kind)
+        if kind == .video {
+            playbackHistoryID = id
+            if !loadingLiveChannel, selectedSource?.isLive != true,
+               let duration = preparedMedia?.sourceDuration ?? mediaItem.flatMap({ finite($0.duration.seconds) }),
+               pendingResumePosition == nil, let entry = historyStore.entries.first(where: { $0.id == id }),
+               let position = MediaHistoryEntry.resumePosition(entry.playbackPosition, duration: duration) {
+                pendingResumePosition = position
+                loadPreferences?.resumePosition = position
+                loadPreferences?.resumeDuration = duration
+            }
+        }
+        publishHistoryChange()
+    }
+
+    private func checkpointHistory(force: Bool = false, completed: Bool = false) {
+        guard let id = playbackHistoryID else { return }
+        let isLive = loadingLiveChannel || snapshot.isLive || selectedSource?.isLive == true
+        guard isLive || completed || (hasPlayed && !loadInProgress && failure == nil
+            && !probing && !probeRestoring && !probeRestoreFailed && pendingSeek == nil && pendingResumePosition == nil) else { return }
+        let now = ContinuousClock.now
+        guard force || lastHistoryCheckpoint.map({ $0.duration(to: now) >= .seconds(10) }) != false else { return }
+        lastHistoryCheckpoint = now
+        let duration = preparedMedia?.sourceDuration ?? mediaItem.flatMap { finite($0.duration.seconds) }
+        let position = completed || ended ? nil : finite(player.currentTime().seconds)
+        if historyStore.updatePlayback(id, position: position, duration: duration, isLive: isLive) {
+            history = historyStore.entries
+        }
     }
     /// For operations that can write or delete Keychain credentials.
     private func publishHistoryChange() {
@@ -1464,6 +1493,7 @@ final class PlaybackController: ObservableObject {
             || ((preservingQueue || retry || fallback != nil || changingSource) && waitsForAutoplayReceiver))
         let retainedChannel = changingSource || retry || fallback != nil ? selectedIPTVChannelID : nil
         let retainedHistoryURL = changingSource || retry || fallback != nil ? pendingHistoryURL : nil
+        let retainedHistoryID = changingSource || retry || fallback != nil ? playbackHistoryID : nil
         let retainedAuthentication = originalSourceURL == url && (changingSource || retry || fallback != nil)
             ? authenticatedMedia : nil
         if retainedAuthentication != nil { authenticatedMedia = nil }
@@ -1475,6 +1505,7 @@ final class PlaybackController: ObservableObject {
         keepReceiverOnFailure = retainReceiver
         loadingLiveChannel = retainedLiveChannel
         pendingHistoryURL = recordHistory ? url : retainedHistoryURL
+        playbackHistoryID = retainedHistoryID
         authenticatedMedia = retainedAuthentication
         sharePlayback = retainedShare
         selectedIPTVChannelID = retainedChannel
@@ -1800,6 +1831,8 @@ final class PlaybackController: ObservableObject {
                             self.player.pause()
                             return
                         }
+                        self.ended = true
+                        self.checkpointHistory(force: true, completed: true)
                         let hasNext = self.queue.map { $0.currentIndex + 1 < $0.entries.count } ?? false
                         if QueuePolicy.shouldAdvanceAfterEnd(hasPlayed: self.hasPlayed,
                             externalPlaybackActive: self.playbackOutputAvailable,
@@ -2041,6 +2074,7 @@ final class PlaybackController: ObservableObject {
         probeWhenReady = false
         cancelProbe(restorePosition: true)
         player.pause()
+        checkpointHistory(force: true)
         refresh()
     }
 
@@ -2066,6 +2100,16 @@ final class PlaybackController: ObservableObject {
         }
         let autoplay = autoplayVideos || replacementAutoplay
         loadQueueItem(at: queue.currentIndex + 1, direction: 1, autoplay: autoplay,
+                      waitForReceiver: autoplayVideos && !playbackOutputAvailable)
+    }
+
+    func selectQueueItem(at index: Int) throws {
+        guard let queue, queue.entries.indices.contains(index) else {
+            throw AppFailure(.invalidRequest, "This queue item is no longer available.")
+        }
+        if index == queue.currentIndex { return }
+        let autoplay = autoplayVideos || replacementAutoplay
+        loadQueueItem(at: index, direction: index < queue.currentIndex ? -1 : 1, autoplay: autoplay,
                       waitForReceiver: autoplayVideos && !playbackOutputAvailable)
     }
 
@@ -2095,7 +2139,7 @@ final class PlaybackController: ObservableObject {
         queueAttemptsRemaining = attempts
         if !skippedTitles.isEmpty { notice = InterfaceCopy.skippedPlaylistItems(skippedTitles.count) }
         startLoad(url, preservingQueue: true, autoplay: autoplay, waitForReceiver: waitForReceiver,
-                  titleOverride: queue.entries[index].title)
+                  titleOverride: queue.entries[index].title, recordHistory: true)
     }
 
     func seek(_ seconds: Double) throws {
@@ -2499,6 +2543,9 @@ final class PlaybackController: ObservableObject {
     }
 
     private func resetItem(keepPlayerItem: Bool = false, preserveQueue: Bool = false) {
+        checkpointHistory(force: true)
+        playbackHistoryID = nil
+        lastHistoryCheckpoint = nil
         if let resource = sharePlayback {
             if keepPlayerItem, mediaItem != nil, player.currentItem === mediaItem {
                 retiredSharePlayback?.stop(); retiredSharePlayback = resource
@@ -3073,6 +3120,7 @@ final class PlaybackController: ObservableObject {
             snapshot = next
             if Self.shouldRefreshNowPlaying(previous, next) { updateNowPlaying() }
         }
+        checkpointHistory()
         updateSleepActivity()
     }
 
