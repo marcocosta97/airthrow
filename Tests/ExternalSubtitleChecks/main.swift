@@ -183,11 +183,33 @@ struct ExternalSubtitleChecks {
         controller.setLocalDebugPlayback(true, showWindow: false)
         try controller.load(directory.appendingPathComponent("video.mp4").path)
         try await waitUntil { controller.canAddExternalSubtitles }
+        var picker = SubtitlePickerRequest()
+        picker.begin(controller: controller) {}
+        try check(picker.takeReadySession(controller: controller) == controller.subtitleImportSessionID
+                    && picker.consumeDismissal() && !picker.consumeDismissal(),
+                  "An already-ready picker lost its one-time dismissal after presenting")
         _ = await player.seek(to: CMTime(seconds: 3, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         try controller.play()
         try await Task.sleep(for: .milliseconds(200))
-        try await controller.setExternalSubtitles(directory.appendingPathComponent("captions.srt"))
+        var draftApplications = 0
+        let beforeDraft = controller.subtitleImportSessionID
+        try picker.begin(controller: controller) {
+            draftApplications += 1
+            try controller.applyVideoOptions(sourceID: nil, enhancement: .original, output4K: false,
+                                             audioProcessing: .init(nightMode: true))
+        }
+        let afterDraft = controller.subtitleImportSessionID
+        try check(afterDraft != beforeDraft && picker.takeReadySession(controller: controller) == nil && picker.isPending,
+                  "Subtitle picker opened before the draft reload was ready")
+        try check(picker.consumeDismissal() && !picker.consumeDismissal() && draftApplications == 1,
+                  "Closing for the subtitle picker applied the draft twice")
+        try await waitUntil { controller.canAddExternalSubtitles }
+        let addSession = picker.takeReadySession(controller: controller)
+        try check(addSession == afterDraft && !picker.isPending && picker.takeReadySession(controller: controller) == nil,
+                  "Subtitle picker did not consume the final draft session exactly once")
+        try await controller.setExternalSubtitles(directory.appendingPathComponent("captions.srt"), forSession: addSession)
         try await waitUntil { controller.snapshot.subtitleOptions?.count ?? 0 > 1 && player.rate > 0 }
+        try check(controller.audioProcessing.nightMode, "Adding subtitles discarded the pending Night mode draft")
         try check(controller.player === player && player.currentTime().seconds >= 3 && player.currentTime().seconds < 8,
                   "Adding captions lost player identity, position or Play intent")
         let externalOption = controller.snapshot.subtitleOptions?.first { $0.label == "captions" }
@@ -207,8 +229,13 @@ struct ExternalSubtitleChecks {
         try await controller.setExternalSubtitles(directory.appendingPathComponent("captions.srt"))
         try await waitUntil { controller.snapshot.subtitleOptions?.count ?? 0 > 1 }
         controller.pause()
-        try controller.applyVideoOptions(sourceID: nil, enhancement: .original, output4K: false,
-                                         audioProcessing: .init(delaySeconds: 0.1, nightMode: true))
+        try picker.begin(controller: controller) {
+            try controller.applyVideoOptions(sourceID: nil, enhancement: .original, output4K: false,
+                                             audioProcessing: .init(delaySeconds: 0.1, nightMode: true))
+        }
+        _ = picker.consumeDismissal()
+        try check(picker.takeReadySession(controller: controller) == nil && picker.isPending,
+                  "Replace Subtitles opened during the audio draft reload")
         do { try await waitUntil { (controller.canAddExternalSubtitles && controller.snapshot.state != .loading) || controller.snapshot.state == .failed } }
         catch {
             print("Synthetic DSP/caption state=\(controller.snapshot.state.rawValue) duration=\(controller.snapshot.duration ?? -1) item=\(player.currentItem?.status.rawValue ?? -1) error=\((player.currentItem?.error as NSError?)?.code ?? 0)")
@@ -217,10 +244,23 @@ struct ExternalSubtitleChecks {
         try check(controller.snapshot.state != .failed, "Audio/subtitle replacement failed: \(controller.snapshot.errorReason?.rawValue ?? "unknown")")
         try check(controller.audioProcessing.isActive && player.rate == 0 && player.currentTime().seconds >= 3,
                   "Audio adjustment lost the source position or paused intent")
+        let replaceSession = picker.takeReadySession(controller: controller)
+        try check(replaceSession == controller.subtitleImportSessionID, "Replace picker lost the reloaded session")
+        try await controller.setExternalSubtitles(directory.appendingPathComponent("captions.srt"), forSession: replaceSession)
+        try await waitUntil { controller.canAddExternalSubtitles }
+        try check(controller.audioProcessing.nightMode && player.rate == 0 && player.currentTime().seconds >= 3,
+                  "Replacing subtitles discarded draft options, position or Pause")
+        try picker.begin(controller: controller) {
+            try controller.applyVideoOptions(sourceID: nil, enhancement: .original, output4K: false,
+                                             audioProcessing: .init(nightMode: true))
+        }
+        _ = picker.consumeDismissal()
         let importSession = controller.subtitleImportSessionID
         try controller.load(directory.appendingPathComponent("video.mp4").path)
         try check(controller.externalSubtitles == nil && !controller.audioProcessing.isActive,
                   "A new video retained old per-video adjustments")
+        try check(picker.takeReadySession(controller: controller) == nil && !picker.isPending,
+                  "Source replacement retained a waiting subtitle picker")
         try await waitUntil { controller.canAddExternalSubtitles }
         let replacementItem = player.currentItem
         do {
@@ -230,6 +270,23 @@ struct ExternalSubtitleChecks {
             try check(failure.code == .invalidRequest && controller.externalSubtitles == nil && player.currentItem === replacementItem,
                       "Stale subtitle picker disturbed replacement playback")
         }
+        try picker.begin(controller: controller) {
+            try controller.applyVideoOptions(sourceID: nil, enhancement: .original, output4K: false,
+                                             audioProcessing: .init(nightMode: true))
+        }
+        _ = picker.consumeDismissal()
+        picker.cancel()
+        try await waitUntil { controller.canAddExternalSubtitles }
+        try check(!picker.isPending && picker.takeReadySession(controller: controller) == nil && !picker.consumeDismissal(),
+                  "Leaving or reopening Video options revived a cancelled subtitle picker after readiness")
+        try picker.begin(controller: controller) {
+            try controller.applyVideoOptions(sourceID: nil, enhancement: .original, output4K: false,
+                                             audioProcessing: .init())
+        }
+        _ = picker.consumeDismissal()
+        controller.stop()
+        try check(picker.takeReadySession(controller: controller) == nil && !picker.isPending,
+                  "Stop retained a waiting subtitle picker")
         try controller.load(remoteServer.url!.absoluteString)
         try await waitUntil { controller.canAddExternalSubtitles }
         try await controller.setExternalSubtitles(directory.appendingPathComponent("captions.srt"))

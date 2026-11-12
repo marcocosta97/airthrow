@@ -12,8 +12,10 @@ import AirThrowCore
 /// for which the link offers alternatives.
 struct VideoMenuView: View {
     @ObservedObject var controller: PlaybackController
+    @Environment(\.isEnabled) private var isEnabled
     @SwiftUI.State private var showingOptions = false
     @SwiftUI.State private var escape = VideoMenuEscape()
+    @SwiftUI.State private var subtitlePicker = SubtitlePickerRequest()
     @SwiftUI.State private var draftVideo = "automatic"
     @SwiftUI.State private var draftAction: EnhancementAction = .original
     @SwiftUI.State private var draftOutput4K = false
@@ -144,7 +146,10 @@ struct VideoMenuView: View {
 
     var body: some View {
         Button {
-            if !showingOptions { resetDraft() }
+            if !showingOptions {
+                subtitlePicker.cancel()
+                resetDraft()
+            }
             showingOptions.toggle()
         } label: {
             HStack(spacing: 4) {
@@ -316,7 +321,9 @@ struct VideoMenuView: View {
                 escape.stop()
                 // Closing the popover applies. Escape discards and must not
                 // restart preparation.
-                if escape.discard {
+                if subtitlePicker.consumeDismissal() {
+                    presentSubtitlesWhenReady()
+                } else if escape.discard {
                     escape.discard = false
                     resetDraft()
                 } else {
@@ -324,7 +331,16 @@ struct VideoMenuView: View {
                 }
             }
         }
-        .onDisappear { escape.stop() }
+        .onChange(of: status) { _, _ in
+            if !showingOptions { presentSubtitlesWhenReady() }
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { subtitlePicker.cancel() }
+        }
+        .onDisappear {
+            escape.stop()
+            subtitlePicker.cancel()
+        }
         .onChange(of: sources.map(\.id)) { _, _ in
             if showingOptions { resetDraft() }
         }
@@ -361,15 +377,17 @@ struct VideoMenuView: View {
     }
 
     private func applyDraft() {
+        controller.perform { try commitDraft() }
+    }
+
+    private func commitDraft() throws {
         // Stop/replacement can dismiss the popover too. Only commit a draft
-        // that still belongs to the same source session, and only once.
+        // that still belongs to the same source session.
         guard hasChanges, mediaReady, draftSourceIDs == sources.map(\.id) else { return }
-        controller.perform {
-            try controller.applyVideoOptions(
-                sourceID: draftVideo == videoSelection ? nil : draftVideo,
-                enhancement: draftAction.enhancement(output4K: draftOutput4K),
-                output4K: draftOutput4K, audioProcessing: draftProcessing, recognizeImageSubtitles: draftRecognizeImages)
-        }
+        try controller.applyVideoOptions(
+            sourceID: draftVideo == videoSelection ? nil : draftVideo,
+            enhancement: draftAction.enhancement(output4K: draftOutput4K),
+            output4K: draftOutput4K, audioProcessing: draftProcessing, recognizeImageSubtitles: draftRecognizeImages)
     }
 
     private func chooseAudio(_ id: String) {
@@ -378,7 +396,16 @@ struct VideoMenuView: View {
     }
 
     private func chooseExternalSubtitles() {
-        showingOptions = false
+        do {
+            try subtitlePicker.begin(controller: controller) { try commitDraft() }
+            showingOptions = false
+        } catch { controller.displayError(error) }
+    }
+
+    private func presentSubtitlesWhenReady() {
+        guard isEnabled else { subtitlePicker.cancel(); return }
+        guard let session = subtitlePicker.takeReadySession(controller: controller) else { return }
+        guard let window = NSApp.keyWindow, window.isVisible else { subtitlePicker.cancel(); return }
         let panel = NSOpenPanel()
         panel.title = "Choose Subtitles"
         panel.prompt = "Add"
@@ -387,7 +414,6 @@ struct VideoMenuView: View {
         panel.allowsMultipleSelection = false
         panel.allowsOtherFileTypes = false
         panel.allowedContentTypes = ["srt", "vtt", "ass", "ssa"].compactMap { UTType(filenameExtension: $0) }
-        let session = controller.subtitleImportSessionID
         let completion: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let file = panel.url else { return }
             Task {
@@ -395,13 +421,48 @@ struct VideoMenuView: View {
                 catch { controller.displayError(error) }
             }
         }
-        if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: completion) }
-        else { panel.begin(completionHandler: completion) }
+        panel.beginSheetModal(for: window, completionHandler: completion)
     }
 
     private func chooseSubtitle(_ id: String) {
         guard id != subtitleSelection else { return }
         controller.perform { try controller.selectSubtitle(id) }
+    }
+}
+
+/// A draft can reload the item. Bind the picker to that load and wait for
+/// readiness; Stop or a newer source must never retarget a pending picker.
+@MainActor
+struct SubtitlePickerRequest {
+    private var session: UUID?
+    var isPending: Bool { session != nil }
+    private var appliedDraft = false
+
+    mutating func begin(controller: PlaybackController, applyDraft: () throws -> Void) rethrows {
+        try applyDraft()
+        session = controller.subtitleImportSessionID
+        appliedDraft = true
+    }
+
+    mutating func cancel() {
+        session = nil
+        appliedDraft = false
+    }
+
+    mutating func consumeDismissal() -> Bool {
+        defer { appliedDraft = false }
+        return appliedDraft
+    }
+
+    mutating func takeReadySession(controller: PlaybackController) -> UUID? {
+        guard let session else { return nil }
+        guard session == controller.subtitleImportSessionID, controller.snapshot.state != .failed else {
+            self.session = nil
+            return nil
+        }
+        guard controller.canAddExternalSubtitles else { return nil }
+        self.session = nil
+        return session
     }
 }
 

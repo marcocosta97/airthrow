@@ -9,7 +9,7 @@ from check_build import build_check, PLAYER_SOURCES
 ROOT = Path(__file__).resolve().parent.parent
 with tempfile.TemporaryDirectory(prefix='airthrow-subtitles-') as temporary:
     folder = Path(temporary)
-    binary = build_check('ExternalSubtitleChecks', folder / 'checks', PLAYER_SOURCES)
+    binary = build_check('ExternalSubtitleChecks', folder / 'checks', PLAYER_SOURCES + ('SourceChooserView.swift',))
     if '--parser-only' in sys.argv:
         subprocess.run([str(binary)], check=True, timeout=30)
         sys.exit(0)
