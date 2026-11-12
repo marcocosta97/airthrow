@@ -29,7 +29,7 @@ struct AudioProcessingChecks {
                                 ("night", AudioProcessingOptions(nightMode: true))] {
             let adjusted = source.withAudioProcessing(options)
             try check(adjusted.needsPreparationPipeline && adjusted.playbackPath == .audioConversion, "DSP bypassed preparation")
-            let prepared = try await preparer.prepare(adjusted)
+            let prepared = try await preparer.prepare(adjusted, mode: .completeFile)
             do {
                 try check(prepared.playbackPath == .audioConversion, "DSP copied compressed audio")
                 try check(prepared.readyRanges?.contains(where: { $0.contains(3) }) == true,
@@ -44,12 +44,23 @@ struct AudioProcessingChecks {
         let captions = try ExternalSubtitles(data: Data("WEBVTT\n\n00:01.000 --> 00:03.000\nCombined fixture\n".utf8))
         let combined = source.withExternalSubtitles(captions).withAudioProcessing(.init(delaySeconds: 0.25, nightMode: true))
         let lossless = MediaPreparer(environment: environment, preferences: .init(audioMode: .lossless))
-        let output = try await lossless.prepare(combined)
+        let output = try await lossless.prepare(combined, mode: .completeFile)
         do {
             let (bytes, _) = try await URLSession.shared.data(from: output.url)
-            let file = directory.appendingPathComponent("combined.mp4")
-            try bytes.write(to: file)
-            let asset = AVURLAsset(url: file)
+            let manifest = String(decoding: bytes, as: UTF8.self)
+            try check(manifest.contains("GROUP-ID=\"lossless\"") && manifest.contains("GROUP-ID=\"stereo\""), "Backup mixed audio codec groups")
+            let asset = AVURLAsset(url: output.url)
+            let root = output.url.deletingLastPathComponent()
+            for prefix in ["1", "2"] {
+                let (initialization, _) = try await URLSession.shared.data(from: root.appendingPathComponent("init" + prefix + ".mp4"))
+                let (playlist, _) = try await URLSession.shared.data(from: root.appendingPathComponent("stream_" + prefix + ".m3u8"))
+                let segments = String(decoding: playlist, as: UTF8.self).split(separator: "\n").filter { !$0.hasPrefix("#") && !$0.isEmpty }
+                var joined = initialization
+                for segment in segments { let (data, _) = try await URLSession.shared.data(from: root.appendingPathComponent(String(segment))); joined += data }
+                try joined.write(to: directory.appendingPathComponent("combined-audio" + prefix + ".mp4"))
+            }
+            let (captions, _) = try await URLSession.shared.data(from: root.appendingPathComponent("external-segment000000.vtt"))
+            try check(String(decoding: captions, as: UTF8.self).contains("Combined fixture"), "Combined backup lost captions")
             let audio = try await asset.loadMediaSelectionGroup(for: .audible)
             let subtitles = try await asset.loadMediaSelectionGroup(for: .legible)
             try check(audio?.options.count == 2 && subtitles?.options.isEmpty == false, "Combined processing lost tracks: audio \(audio?.options.count ?? -1), subtitles \(subtitles?.options.count ?? -1)")

@@ -30,7 +30,7 @@ struct LosslessAudioChecks {
         defer { session.invalidateAndCancel() }
         for name in ["truehd", "flac", "dts"] {
             let source = ResolvedSource(url: directory.appendingPathComponent(name + ".mkv"), needsPreparation: true)
-            let prepared = try await preparer.prepare(source)
+            let prepared = try await preparer.prepare(source, mode: .completeFile)
             defer { prepared.stop() }
             try check(!prepared.usesBoundedCache && prepared.url.pathExtension == "mp4", "Lossless must use complete-file delivery")
             let (data, response) = try await session.data(from: prepared.url)

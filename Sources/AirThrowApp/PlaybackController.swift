@@ -1271,8 +1271,8 @@ final class PlaybackController: ObservableObject {
     }
 
     var canAddExternalSubtitles: Bool {
-        guard let originalSourceURL, originalSourceURL.isFileURL || originalSourceURL.scheme == "airthrow-share",
-              !loadInProgress, !snapshot.isLive, selectedSource?.isLive != true else { return false }
+        guard originalSourceURL != nil, !loadInProgress, !snapshot.isLive,
+              let source = selectedSource, !source.isLive, source.delivery != .hls else { return false }
         if externalSubtitles != nil { return true }
         guard let duration = snapshot.duration, duration.isFinite, duration > 0 else { return false }
         return true
@@ -1285,10 +1285,7 @@ final class PlaybackController: ObservableObject {
             throw AppFailure(.invalidRequest, "The video changed while choosing subtitles. Add them to the current video again.")
         }
         guard canAddExternalSubtitles, let url = originalSourceURL else {
-            throw AppFailure(.unsupportedOperation, "External subtitles are available for a loaded on-demand local or network-share video.")
-        }
-        if file != nil, videoEnhancement != .original {
-            throw AppFailure(.unsupportedOperation, "Choose Original video before adding external subtitles.")
+            throw AppFailure(.unsupportedOperation, "External subtitles require a loaded finite video file. Live and HLS streams are unsupported.")
         }
         let currentGeneration = generation
         let subtitles: ExternalSubtitles?
@@ -1431,9 +1428,6 @@ final class PlaybackController: ObservableObject {
     /// closed. A new choice may replace an in-flight load after source discovery.
     /// `.original` restores the untouched source.
     private func requireEnhancementAllowed(_ enhancement: VideoEnhancement) throws {
-        guard enhancement == .original || externalSubtitles == nil else {
-            throw AppFailure(.unsupportedOperation, "Remove external subtitles before changing video enhancement.")
-        }
         guard enhancement == .original || allowVideoConversion else {
             throw AppFailure(.unsupportedOperation, "Turn off Avoid video re-encoding in Settings to use Upscale or Clean up & upscale.")
         }

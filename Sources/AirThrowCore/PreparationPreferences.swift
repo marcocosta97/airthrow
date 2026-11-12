@@ -18,6 +18,8 @@ public enum PreparedAudioMode: String, CaseIterable, Sendable {
 /// A snapshot of user preferences. A running session keeps its original budget.
 public struct PreparationPreferences: Sendable, Equatable {
     public static let audioModeKey = "preparationAudioMode"
+    public static let completeFileKey = "preparationCompleteFileBackup"
+    public let completeFile: Bool
     public let audioMode: PreparedAudioMode
     public static let maximumGiBKey = "preparationMaximumGiB"
     public static let retainAllKey = "preparationRetainAll"
@@ -34,10 +36,11 @@ public struct PreparationPreferences: Sendable, Equatable {
     public let windowSeconds: Double
 
     public init(maximumBytes: Int64 = 2 * 1024 * 1024 * 1024,
-                retainAll: Bool = false, windowSeconds: Double = 60, remuxCache: Bool = false,
+                retainAll: Bool = false, windowSeconds: Double = 60, remuxCache: Bool = true,
                 aiBeforePlayback: Bool = false, noiseReduction: CleanupNoiseReduction = CleanupNoiseReduction.defaultBackend,
                 upscalerRanking: [VideoUpscaler] = VideoUpscaler.defaultRanking,
-                audioMode: PreparedAudioMode = .compatible) {
+                audioMode: PreparedAudioMode = .compatible, completeFile: Bool = false) {
+        self.completeFile = completeFile
         self.audioMode = audioMode
         self.maximumBytes = max(1, maximumBytes)
         self.retainAll = retainAll
@@ -54,10 +57,11 @@ public struct PreparationPreferences: Sendable, Equatable {
         let window = (defaults.object(forKey: windowSecondsKey) as? NSNumber)?.doubleValue ?? 60
         return Self(maximumBytes: Int64(gib) * 1024 * 1024 * 1024,
                     retainAll: defaults.bool(forKey: retainAllKey), windowSeconds: window,
-                    remuxCache: defaults.bool(forKey: remuxCacheKey),
+                    remuxCache: true,
                     aiBeforePlayback: defaults.bool(forKey: aiBeforePlaybackKey),
                     noiseReduction: CleanupNoiseReduction(rawValue: defaults.string(forKey: noiseReductionKey) ?? "") ?? CleanupNoiseReduction.defaultBackend,
                     upscalerRanking: VideoUpscaler.ranking(defaults),
-                    audioMode: PreparedAudioMode(rawValue: defaults.string(forKey: audioModeKey) ?? "") ?? .compatible)
+                    audioMode: PreparedAudioMode(rawValue: defaults.string(forKey: audioModeKey) ?? "") ?? .compatible,
+                    completeFile: defaults.bool(forKey: completeFileKey))
     }
 }

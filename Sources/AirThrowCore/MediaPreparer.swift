@@ -729,14 +729,12 @@ public struct MediaPreparer: Sendable {
         // Publish a small verified buffer, then keep producing on the same
         // session. Explicit complete-file delivery remains available for callers
         // that need the finalized file before handoff.
-        var mode = mode ?? (environment["AIRTHROW_PREPARATION_MODE"] == "complete-file" ? .completeFile : .progressiveHLS)
+        var mode = mode ?? (environment["AIRTHROW_PREPARATION_MODE"] == "complete-file" || preferences.completeFile ? .completeFile : .progressiveHLS)
         try Task.checkCancellation()
         if source.audioProcessing.isActive {
             guard !source.isLive, source.enhancement == .original else {
                 throw AppFailure(.unsupportedOperation, "Audio adjustments require on-demand video at Original quality.")
             }
-            // A delay is applied once on a continuous sample clock, never once per chunk.
-            mode = .completeFile
         }
         guard source.enhancement == .original || !source.isLive else { throw PreparationFailure.unsupported }
         // Resolve a LAN address before downloading. Loopback requires an explicit test override.
@@ -787,23 +785,27 @@ public struct MediaPreparer: Sendable {
             // Complete-file delivery retains native MP4 subtitle tracks. The
             // on-demand path publishes indexed Matroska text as WebVTT renditions.
             let subtitleInputs: [(input: Int, stream: Stream)] =
-                videoInput.streams.filter(\.supportedTextSubtitle).prefix(8).map { (0, $0) }
-                + (source.audio == nil ? [] : audioInput.streams.filter(\.supportedTextSubtitle)
-                    .prefix(8).map { (1, $0) })
+                videoInput.streams.filter(\.supportedTextSubtitle).map { (0, $0) }
+                + (source.audio == nil ? [] : audioInput.streams.filter(\.supportedTextSubtitle).map { (1, $0) })
+            guard source.isLive || subtitleInputs.count <= 8 else {
+                throw AppFailure(.unsupportedOperation, "Preparation supports up to eight text subtitle tracks. No tracks were discarded.")
+            }
             let indexedSubtitleContainers = subtitleInputs.allSatisfy {
                 ($0.input == 0 ? videoInput : audioInput).format.format_name == "matroska,webm"
             }
             let incrementalText = !source.isLive && !subtitleInputs.isEmpty && indexedSubtitleContainers
                 && !preferences.retainAll && mode == .progressiveHLS
             let externalSubtitles = source.externalSubtitles
-            if externalSubtitles != nil && source.isLive {
-                throw AppFailure(.unsupportedOperation, "External subtitles are unavailable for live streams.")
+            if externalSubtitles != nil && (source.isLive || videoInput.format.format_name == "hls") {
+                throw AppFailure(.unsupportedOperation, "External subtitles require finite file-based video. Live and HLS streams are unsupported.")
             }
             if externalSubtitles != nil && preferences.retainAll { mode = .completeFile }
-            if !source.isLive && !subtitleInputs.isEmpty
-                && (!incrementalText || !indexedSubtitleContainers) { mode = .completeFile }
+            if !source.isLive && !subtitleInputs.isEmpty && !indexedSubtitleContainers
+                && mode == .progressiveHLS && !preferences.retainAll {
+                throw AppFailure(.unsupportedOperation, "This container's text tracks need complete-file preparation. Choose the complete-file backup explicitly; no full download was started.")
+            }
             let useRemuxCache = preferences.remuxCache || incrementalText || externalSubtitles != nil
-            let subtitleTracks = source.isLive ? [] : Array(subtitleInputs.prefix(8))
+            let subtitleTracks = source.isLive ? [] : subtitleInputs
             let videoForProcessing = videoInput.streams.first(where: { $0.copyableVideo })
                 ?? videoInput.streams.first(where: { $0.convertibleVideo })
                 ?? videoInput.streams.first(where: { $0.codec_type == "video" && $0.disposition?.attached_pic != 1 })
@@ -823,7 +825,7 @@ public struct MediaPreparer: Sendable {
             PreparationTrace.mark(.planning)
             let noiseReduction: CleanupNoiseReduction
             if preferences.noiseReduction == .automatic {
-                if #available(macOS 26, *), videoForProcessing.map(Self.nativeGPUInput) == true, subtitleTracks.isEmpty {
+                if #available(macOS 26, *), videoForProcessing.map(Self.nativeGPUInput) == true {
                     noiseReduction = .gpu
                 } else { noiseReduction = .ffmpeg }
             } else { noiseReduction = preferences.noiseReduction }
@@ -834,10 +836,7 @@ public struct MediaPreparer: Sendable {
             }
             let usesAppleProcessing = source.upscaler.isAI && source.enhancement != .original
                 || source.enhancement.cleansUp && noiseReduction != .ffmpeg
-            if usesAppleProcessing && externalSubtitles != nil {
-                throw AppFailure(.unsupportedOperation, "External subtitles currently need Original video or FFmpeg enhancement. Choose Original and add the subtitles again.")
-            }
-            if usesAppleProcessing && (preferences.aiBeforePlayback || !subtitleInputs.isEmpty) { mode = .completeFile }
+            if usesAppleProcessing && preferences.aiBeforePlayback { mode = .completeFile }
             // The inspect step copies HDR10/HLG and compatible Dolby Vision Main
             // 10 video unmodified at Original quality; it rejects encrypted,
             // attached-picture and unknown tracks, refuses HDR/Dolby Vision for
@@ -850,17 +849,22 @@ public struct MediaPreparer: Sendable {
                                      separateAudio: source.audio != nil, policy: source.conversionPolicy,
                                      enhancement: source.enhancement, appleProcessing: usesAppleProcessing,
                                      preserveSurround: !usesAppleProcessing && !source.audioProcessing.isActive,
-                                     forceAudioConversion: source.audioProcessing.isActive,
+                                     forceAudioConversion: source.audioProcessing.isActive, progressiveAudio: mode == .progressiveHLS,
                                      losslessAudio: preferences.audioMode == .lossless)
+            if mode == .progressiveHLS, plan.losslessAudio || source.audioProcessing.isActive, plan.audio.codec_name == "flac",
+               plan.audio.fixedFLACBlockSamples == nil {
+                throw AppFailure(.unsupportedOperation, "This FLAC stream has no fixed sample grid for progressive preparation. Use Prepare the whole file before playback as the compatibility backup.")
+            }
+            if mode == .progressiveHLS, plan.losslessAudio || source.audioProcessing.isActive,
+               plan.audio.codec_name == "truehd", !plan.audio.recoverableTrueHDClock {
+                throw AppFailure(.unsupportedOperation, "This TrueHD sample clock requires the whole-file compatibility backup.")
+            }
             if plan.losslessAudio {
                 guard !source.isLive, plan.videoAction == .copy, !usesAppleProcessing else {
                     throw AppFailure(.unsupportedOperation, "Lossless audio needs finite Original video that can be copied. Choose Compatible audio to use live video or video processing.")
                 }
-                // shortcut: FLAC uses complete-file delivery, add progressive output after codec-group and sample-clock validation.
-                mode = .completeFile
             }
             PreparationTrace.current?.update { $0.playbackPath = plan.path }
-            if plan.videoAction == .convert && !subtitleTracks.isEmpty { mode = .completeFile }
             let videoDuration = source.isLive ? nil : try videoInput.finiteDuration
             let audioDuration = source.isLive ? nil : try audioInput.finiteDuration
             if let videoDuration, let audioDuration, abs(videoDuration - audioDuration) > 2 {
@@ -928,6 +932,9 @@ public struct MediaPreparer: Sendable {
             }
             bounded = bounded || remuxTimeline != nil
             if plan.stereoFallback != nil && remuxTimeline == nil { bounded = false }
+            if mode == .progressiveHLS && (plan.losslessAudio || source.audioProcessing.isActive), remuxTimeline == nil {
+                throw AppFailure(.unsupportedOperation, "This source cannot prepare audio progressively. Enable Prepare the whole file before playback in Settings to use the compatibility backup.")
+            }
             if (!subtitleTracks.isEmpty || externalSubtitles != nil) && mode == .progressiveHLS && !bounded {
                 let reason = remuxIndexFailure?.message ?? "Incremental remux does not support this container's seek layout."
                 throw AppFailure(.unsupportedOperation, reason + " No complete-file preparation was started.")
@@ -980,13 +987,13 @@ public struct MediaPreparer: Sendable {
                     throw AppFailure(.unsupportedOperation, "Download the AI Standard model in Settings or Video options before using it.")
                 }
                 if Self.nativeGPUInput(plan.video), #available(macOS 26, *),
-                   !(source.enhancement.cleansUp && noiseReduction == .ffmpeg), subtitleTracks.isEmpty {
+                   !(source.enhancement.cleansUp && noiseReduction == .ffmpeg) {
                     return try await nativePrepared(workspace: workspace, source: source, plan: plan,
                         layout: layout, ffmpeg: ffmpeg, ffprobe: ffprobe, host: host, duration: videoDuration!,
-                        cached: bounded && mode == .progressiveHLS, hlsInput: allowHLSInput, noiseReduction: noiseReduction)
+                        cached: bounded && mode == .progressiveHLS, hlsInput: allowHLSInput, subtitles: subtitleTracks, noiseReduction: noiseReduction)
                 }
                 if source.enhancement.cleansUp && noiseReduction == .gpu {
-                    throw AppFailure(.unsupportedOperation, "GPU cleanup needs progressive, square-pixel BT.709 H.264 or HEVC video without text subtitles. Choose FFmpeg cleanup for this source.")
+                    throw AppFailure(.unsupportedOperation, "GPU cleanup needs progressive, square-pixel BT.709 H.264 or HEVC video. Choose FFmpeg cleanup for this source.")
                 }
                 return try await superResolved(workspace: workspace, source: source, plan: plan,
                     layout: layout, normalization: normalization, ffmpeg: ffmpeg, ffprobe: ffprobe, host: host, duration: videoDuration!,
@@ -1097,12 +1104,8 @@ public struct MediaPreparer: Sendable {
                                                      host: host, duration: videoDuration!, playbackPath: plan.path,
                                                      plan: plan, ffprobe: ffprobe)
                     } catch ProgressiveStartup.useCompleteFile {
-                        // Do not retry a failed hardware job in a second container.
-                        // Switch encoder first; software retains the bounded MP4 fallback.
                         if encoder.hasSuffix("_videotoolbox") { throw PreparationFailure.failed }
-                        // No URL has reached the player. A bounded startup failure can
-                        // safely use the existing complete-file path once.
-                        try Task.checkCancellation()
+                        throw AppFailure(.unsupportedOperation, "Progressive preparation could not start. Enable Prepare the whole file before playback in Settings to use the compatibility backup.")
                     }
                 }
                 // -n never overwrites, so clear a partial output from a prior attempt.
@@ -1146,6 +1149,10 @@ public struct MediaPreparer: Sendable {
                         .allSatisfy({ $0.codec_name == "mov_text" }),
                       duration >= videoDuration! - completionTolerance(for: videoDuration!),
                       duration <= videoDuration! + 2 else { throw PreparationFailure.failed }
+                if !subtitleTracks.isEmpty || externalSubtitles != nil {
+                    return try await completeTextMedia(workspace: workspace, file: output, source: source,
+                        subtitles: subtitleTracks, duration: duration, plan: plan, ffmpeg: ffmpeg, ffprobe: ffprobe, host: host)
+                }
                 let server = try await MediaHTTPServer.start(file: output, host: host)
                 do { try Task.checkCancellation() }
                 catch { await server.stop(); throw error }
@@ -1218,7 +1225,8 @@ public struct MediaPreparer: Sendable {
     @available(macOS 26, *)
     private func nativePrepared(workspace: PreparationWorkspace, source: ResolvedSource, plan: PreparationPlan,
                                 layout: SuperResolutionLayout, ffmpeg: String, ffprobe: String, host: String,
-                                duration: Double, cached: Bool, hlsInput: Bool, noiseReduction: CleanupNoiseReduction) async throws -> PreparedMedia {
+                                duration: Double, cached: Bool, hlsInput: Bool, subtitles: [(input: Int, stream: Stream)],
+                                noiseReduction: CleanupNoiseReduction) async throws -> PreparedMedia {
         let maximumBytes = maximumBytes
         let metrics = NativeVideoMetrics()
         let noise = source.enhancement.cleansUp ? noiseReduction : .ffmpeg
@@ -1279,7 +1287,8 @@ public struct MediaPreparer: Sendable {
                 _ = try await HelperProcess.run(executable: ffmpeg, arguments: args, timeout: .seconds(120), outputLimit: 4096, monitor: monitor)
             }
             if cached {
-                let cache = try await CachedHLS(workspace: workspace, duration: duration, fragmented: plan.fragmentedHLS, preferences: preferences) { index, start, length, directory in
+                let textTracks = try await textSubtitleRenditions(source: source, subtitles: subtitles)
+                let cache = try await CachedHLS(workspace: workspace, duration: duration, fragmented: plan.fragmentedHLS, preferences: preferences, renditions: textTracks.renditions) { index, start, length, directory in
                     try await piece(index: index, start: start, length: length, directory: directory, hls: true)
                     let initialization = String(format: "init%06d.mp4", index)
                     PreparationTrace.mark(.chunkManifest)
@@ -1290,6 +1299,9 @@ public struct MediaPreparer: Sendable {
                     let probe = try await self.probeSegment(segment, directory: directory, fragmented: plan.fragmentedHLS,
                         executable: ffprobe, initialization: initialization)
                     try Self.validateConverted(probe, plan: plan)
+                    try await writeTextSubtitles(textTracks, index: index, start: start, length: length,
+                        origin: start, mediaTimestamp: Double(probe.streams.first { $0.codec_type == "video" }?.start_time ?? "") ?? 0,
+                        directory: directory, workspace: workspace, ffmpeg: ffmpeg)
                     return (layout.outputHeight, plan.video.frameRate!)
                 }
                 let prepared = try await publish(cache: cache, workspace: workspace, host: host, duration: duration,
@@ -1330,6 +1342,12 @@ public struct MediaPreparer: Sendable {
             let verified = try await probe(output, headers: [:], executable: ffprobe, local: true)
             try Self.validateConverted(verified, plan: plan)
             guard abs(try verified.finiteDuration - duration) <= completionTolerance(for: duration) else { throw PreparationFailure.failed }
+            if !subtitles.isEmpty || source.externalSubtitles != nil {
+                let prepared = try await completeTextMedia(workspace: workspace, file: output, source: source,
+                    subtitles: subtitles, duration: duration, plan: plan, ffmpeg: ffmpeg, ffprobe: ffprobe, host: host)
+                await prepared.retain(inputs, metrics: metrics)
+                return prepared
+            }
             let server = try await MediaHTTPServer.start(file: output, host: host)
             do { try Task.checkCancellation() } catch { await server.stop(); throw error }
             let prepared = await PreparedMedia(server: server, workspace: workspace, sourceDuration: duration,
@@ -1409,8 +1427,9 @@ public struct MediaPreparer: Sendable {
             return arguments
         }
         if cached {
+            let textTracks = try await textSubtitleRenditions(source: source, subtitles: subtitles)
             let cache = try await CachedHLS(workspace: workspace, duration: duration, fragmented: plan.fragmentedHLS,
-                preferences: preferences) { index, start, length, directory in
+                preferences: preferences, renditions: textTracks.renditions) { index, start, length, directory in
                 let video = try await videoChunk(start: start, length: length, directory: directory)
                 defer { try? FileManager.default.removeItem(at: video) }
                 let initialization = String(format: "init%06d.mp4", index)
@@ -1429,6 +1448,9 @@ public struct MediaPreparer: Sendable {
                 let inspected = try await probeSegment(segment, directory: directory, fragmented: plan.fragmentedHLS,
                     executable: ffprobe, initialization: initialization)
                 try Self.validateConverted(inspected, plan: plan, normalization: normalization)
+                try await writeTextSubtitles(textTracks, index: index, start: start, length: length,
+                    origin: start, mediaTimestamp: Double(inspected.streams.first { $0.codec_type == "video" }?.start_time ?? "") ?? 0,
+                    directory: directory, workspace: workspace, ffmpeg: ffmpeg)
                 return (layout.outputHeight, rate)
             }
             return try await publish(cache: cache, workspace: workspace, host: host, duration: duration, plan: plan, startPosition: source.preparationPosition)
@@ -1465,23 +1487,120 @@ public struct MediaPreparer: Sendable {
         guard verified.streams.count == 2 + subtitles.count,
               verified.streams.filter({ $0.codec_type == "subtitle" }).count == subtitles.count,
               abs(try verified.finiteDuration - duration) <= completionTolerance(for: duration) else { throw PreparationFailure.failed }
+        if !subtitles.isEmpty || source.externalSubtitles != nil {
+            return try await completeTextMedia(workspace: workspace, file: output, source: source,
+                subtitles: subtitles, duration: duration, plan: plan, ffmpeg: ffmpeg, ffprobe: ffprobe, host: host)
+        }
         let server = try await MediaHTTPServer.start(file: output, host: host)
         do { try Task.checkCancellation() } catch { await server.stop(); throw error }
         return await PreparedMedia(server: server, workspace: workspace, sourceDuration: duration,
             playbackPath: .videoConversion, videoHeight: layout.outputHeight, videoFrameRate: rate)
     }
 
-    private func cached(workspace: PreparationWorkspace, arguments: [String], executable: String,
-                        host: String, duration: Double, plan: PreparationPlan, ffprobe: String,
-                        startPosition: Double? = nil,
-                        source: ResolvedSource? = nil, subtitles: [(input: Int, stream: Stream)] = [],
-                        remuxTimeline: RemuxTimeline? = nil) async throws -> PreparedMedia {
-        let fragmented = remuxTimeline != nil || plan.fragmentedHLS || plan.stereoFallback != nil
+    /// Complete preparation is explicit. Repackage its finished A/V once and attach
+    /// native text renditions, keeping external layout out of lossy mov_text conversion.
+    private func completeTextMedia(workspace: PreparationWorkspace, file: URL, source: ResolvedSource,
+                                   subtitles: [(input: Int, stream: Stream)], duration: Double,
+                                   plan: PreparationPlan, ffmpeg: String, ffprobe: String, host: String) async throws -> PreparedMedia {
+        var tracks: [(prefix: String, text: ExternalSubtitles, language: String?)] = []
+        for (index, subtitle) in subtitles.enumerated() {
+            let url = subtitle.input == 0 ? source.url : source.audio!.url
+            let headers = subtitle.input == 0 ? source.headers : source.audio!.headers
+            let data = try await HelperProcess.run(executable: ffmpeg,
+                arguments: ["-v", "error", "-nostdin"] + (try Self.inputArguments(url: url, headers: headers))
+                    + ["-map", "0:\(subtitle.stream.index)", "-c:s", "webvtt", "-f", "webvtt", "pipe:1"],
+                timeout: timeout, outputLimit: ExternalSubtitles.maximumBytes,
+                monitor: { try workspace.checkSize(maximumBytes) })
+            let label = subtitle.stream.tags?.title ?? subtitle.stream.tags?.language ?? "Subtitles \(index + 1)"
+            tracks.append(("subtitle\(index)", try ExternalSubtitles(data: data, name: label), subtitle.stream.tags?.language))
+        }
+        if let external = source.externalSubtitles { tracks.append(("external", external, nil)) }
+        let playlist = workspace.directory.appendingPathComponent("media.m3u8")
+        // A stable positive clock avoids receiver-dependent edit-list interpretation.
+        let arguments = ["-v", "error", "-nostdin", "-n", "-i", file.path, "-map", "0:v:0", "-map", "0:a",
+            "-c", "copy", "-strict", "-2", "-sn", "-avoid_negative_ts", "disabled", "-output_ts_offset", "10",
+            "-f", "hls", "-hls_segment_type", "fmp4", "-hls_time", "6", "-hls_playlist_type", "vod", "-hls_flags", "temp_file",
+            "-hls_segment_options", "use_editlist=0:movflags=+frag_discont:avoid_negative_ts=disabled"]
+        _ = try await HelperProcess.run(executable: ffmpeg,
+            arguments: plan.stereoFallback == nil
+                ? arguments + Self.hlsSegmentFiles(in: workspace.directory, fragmented: true, initialization: "init0.mp4") + [playlist.path]
+                : Self.appendingHLSOutput(to: arguments, directory: workspace.directory, fragmented: true, playlist: playlist, plan: plan),
+            timeout: timeout, outputLimit: 4096, monitor: { try workspace.checkSize(maximumBytes) })
+        let variant = plan.stereoFallback == nil ? "media.m3u8" : "stream_0.m3u8"
+        let initialization = "init0.mp4"
+        let manifest = try HLSPlaylist(directory: workspace.directory, name: variant, initialization: initialization)
+        guard manifest.complete, let first = manifest.segments.first else { throw PreparationFailure.failed }
+        let probe = try await probeSegment(first, directory: workspace.directory, fragmented: true, executable: ffprobe, initialization: initialization)
+        guard let clock = Double(probe.streams.first { $0.codec_type == "video" }?.start_time ?? ""), clock.isFinite, clock >= 0, clock < 86_400 else { throw PreparationFailure.failed }
+        var master: String
+        if plan.stereoFallback == nil {
+            try FileManager.default.moveItem(at: playlist, to: workspace.directory.appendingPathComponent("stream_0.m3u8"))
+            let bytes = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.doubleValue ?? 1
+            master = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=\(Int(ceil(bytes * 8 / duration * 1.1)))\nstream_0.m3u8\n"
+        } else { master = try String(contentsOf: playlist, encoding: .utf8) }
+        if plan.losslessAudio {
+            master = Self.losslessAudioGroups(master)
+        }
+        var declarations = ""
+        for track in tracks {
+            let name = track.prefix + "-segment000000.vtt"
+            try track.text.segment(start: 0, end: duration, mediaTimestamp: clock)
+                .write(to: workspace.directory.appendingPathComponent(name), options: .atomic)
+            let text = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:\(Int(ceil(duration)))\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:\(MediaClock.seconds(duration)),\n\(name)\n#EXT-X-ENDLIST\n"
+            try Data(text.utf8).write(to: workspace.directory.appendingPathComponent(track.prefix + ".m3u8"), options: .atomic)
+            declarations += "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subtitles\",NAME=\"\(track.text.name)\",DEFAULT=NO,AUTOSELECT=YES"
+            if let language = track.language, language.range(of: "^[A-Za-z]{2,3}$", options: .regularExpression) != nil { declarations += ",LANGUAGE=\"\(language)\"" }
+            declarations += ",URI=\"\(track.prefix).m3u8\"\n"
+        }
+        master = master.replacingOccurrences(of: "#EXTM3U\n", with: "#EXTM3U\n" + declarations)
+        master = master.components(separatedBy: "\n").map { line in
+            line.hasPrefix("#EXT-X-STREAM-INF:") ? line + ",SUBTITLES=\"subtitles\"" : line
+        }.joined(separator: "\n")
+        try Data(master.utf8).write(to: playlist, options: .atomic)
+        try FileManager.default.removeItem(at: file)
+        try workspace.checkSize(maximumBytes)
+        let server = try await MediaHTTPServer.start(file: playlist, host: host, hls: true)
+        do { try Task.checkCancellation() } catch { await server.stop(); throw error }
+        return await PreparedMedia(server: server, workspace: workspace, sourceDuration: duration,
+            playbackPath: plan.path, videoHeight: probe.streams.first { $0.codec_type == "video" }?.height,
+            videoFrameRate: probe.streams.first { $0.codec_type == "video" }?.frameRate)
+    }
+
+    private static func losslessAudioGroups(_ master: String) -> String {
+        func variant(_ line: String, group: String, removing codec: String) -> String {
+            var result = line.replacingOccurrences(of: "AUDIO=\"[^\"]*\"", with: "AUDIO=\"\(group)\"", options: .regularExpression)
+            if let range = result.range(of: "CODECS=\"[^\"]*\"", options: .regularExpression) {
+                let value = String(result[range]).dropFirst(8).dropLast()
+                let codecs = value.split(separator: ",").filter { !$0.hasPrefix(codec) }.joined(separator: ",")
+                result.replaceSubrange(range, with: "CODECS=\"\(codecs)\"")
+            }
+            return result
+        }
+        let lines = master.components(separatedBy: "\n")
+        var output: [String] = []
+        for (index, line) in lines.enumerated() {
+            if line.hasPrefix("#EXT-X-MEDIA:TYPE=AUDIO") {
+                let group = line.contains("stream_1.m3u8") ? "lossless" : "stereo"
+                output.append(line.replacingOccurrences(of: "GROUP-ID=\"[^\"]*\"", with: "GROUP-ID=\"\(group)\"", options: .regularExpression))
+            } else if line.hasPrefix("#EXT-X-STREAM-INF:"), index + 1 < lines.count {
+                output += [variant(line, group: "lossless", removing: "mp4a"), lines[index + 1],
+                           variant(line, group: "stereo", removing: "fLaC")]
+            } else { output.append(line) }
+        }
+        return output.joined(separator: "\n")
+    }
+
+    private struct TextSubtitleRenditions: Sendable {
+        let indexed: [(RemoteRemuxIndex.SubtitleIndex, Int)]
+        let external: ExternalSubtitles?
+        let renditions: [CachedHLS.Rendition]
+    }
+
+    private func textSubtitleRenditions(source: ResolvedSource, subtitles: [(input: Int, stream: Stream)]) async throws -> TextSubtitleRenditions {
         var subtitleSources: [(RemoteRemuxIndex.SubtitleIndex, Int)] = []
         for input in [0, 1] {
             let selected = subtitles.filter { $0.input == input }
             guard !selected.isEmpty else { continue }
-            guard let source else { throw PreparationFailure.unsupported }
             let url = input == 0 ? source.url : source.audio!.url
             let headers = input == 0 ? source.headers : source.audio!.headers
             do {
@@ -1497,23 +1616,69 @@ public struct MediaPreparer: Sendable {
                 throw AppFailure(.unsupportedOperation, "The subtitle track has no usable Matroska seek index. Incremental playback cannot preserve it safely; no complete-file download was started.")
             }
         }
-        let trace = PreparationTrace.current
-        let indexedSubtitles = subtitleSources
-        let externalSubtitles = source?.externalSubtitles
-        let continuousRenditions = !subtitles.isEmpty || plan.stereoFallback != nil
-            || ["h264", "hevc"].contains(plan.video.codec_name ?? "")
         var renditions = subtitles.enumerated().map { index, subtitle in
             CachedHLS.Rendition(prefix: "subtitle\(index)", label: subtitle.stream.tags?.title ?? subtitle.stream.tags?.language ?? "Subtitles \(index + 1)", language: subtitle.stream.tags?.language, subtitle: true)
         }
-        if let externalSubtitles {
-            renditions.append(.init(prefix: "external", label: externalSubtitles.name, language: nil, subtitle: true))
+        if let external = source.externalSubtitles {
+            renditions.append(.init(prefix: "external", label: external.name, language: nil, subtitle: true))
         }
-        if plan.stereoFallback != nil {
+        return TextSubtitleRenditions(indexed: subtitleSources, external: source.externalSubtitles, renditions: renditions)
+    }
+
+    private func writeTextSubtitles(_ tracks: TextSubtitleRenditions, index: Int, start: Double, length: Double,
+                                origin: Double, mediaTimestamp: Double, directory: URL,
+                                workspace: PreparationWorkspace, ffmpeg: String) async throws {
+        for (track, entry) in tracks.indexed.enumerated() {
+            PreparationTrace.current?.mark(.subtitleRead)
+            let file = directory.appendingPathComponent("subtitle\(track)-input.mkv")
+            let output = directory.appendingPathComponent(String(format: "subtitle%d-segment%06d.vtt", track, index))
+            if let data = try await entry.0.fragment(track: entry.1, start: origin, end: origin + length) {
+                try data.write(to: file)
+                try workspace.checkSize(maximumBytes)
+                defer { try? FileManager.default.removeItem(at: file) }
+                PreparationTrace.current?.mark(.subtitleMux)
+                _ = try await HelperProcess.run(executable: ffmpeg,
+                    arguments: ["-v", "error", "-nostdin", "-n", "-copyts", "-i", file.path, "-map", "0:s:0", "-c:s", "webvtt", output.path],
+                    timeout: timeout, outputLimit: 4096, monitor: { try workspace.checkSize(maximumBytes) })
+            } else { try Data("WEBVTT\n\n".utf8).write(to: output) }
+            let text = try String(contentsOf: output, encoding: .utf8)
+            guard text.hasPrefix("WEBVTT\n") else { throw PreparationFailure.failed }
+            let millis = Int64((max(0, origin) * 1000).rounded())
+            let stamp = String(format: "%02lld:%02lld:%02lld.%03lld", millis / 3_600_000, millis / 60_000 % 60, millis / 1000 % 60, millis % 1000)
+            let mapped = "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:\(stamp),MPEGTS:\(Int64((mediaTimestamp * 90_000).rounded()))\n" + text.dropFirst(7)
+            try Data(mapped.utf8).write(to: output, options: .atomic)
+        }
+        if let externalSubtitles = tracks.external {
+            try externalSubtitles.segment(start: start, end: start + length, mediaTimestamp: mediaTimestamp)
+                .write(to: directory.appendingPathComponent(String(format: "external-segment%06d.vtt", index)), options: .atomic)
+        }
+    }
+
+    private func cached(workspace: PreparationWorkspace, arguments: [String], executable: String,
+                        host: String, duration: Double, plan: PreparationPlan, ffprobe: String,
+                        startPosition: Double? = nil,
+                        source: ResolvedSource, subtitles: [(input: Int, stream: Stream)] = [],
+                        remuxTimeline: RemuxTimeline? = nil) async throws -> PreparedMedia {
+        let fragmented = remuxTimeline != nil || plan.fragmentedHLS || plan.stereoFallback != nil
+        let separateAudio = plan.losslessAudio || source.audioProcessing.isActive
+        let trace = PreparationTrace.current
+        let textTracks = try await textSubtitleRenditions(source: source, subtitles: subtitles)
+        let continuousRenditions = !subtitles.isEmpty || plan.stereoFallback != nil
+            || ["h264", "hevc"].contains(plan.video.codec_name ?? "")
+        var renditions = textTracks.renditions
+        if separateAudio {
+            if plan.losslessAudio {
+                renditions.append(.init(prefix: "audio1", label: "Lossless", language: plan.audio.tags?.language, subtitle: false,
+                                        codec: "flac", channels: plan.audio.channels, primary: true))
+            }
+            renditions.append(.init(prefix: "audio0", label: "AAC Stereo", language: plan.audio.tags?.language, subtitle: false,
+                                    codec: "aac", channels: min(2, plan.audio.channels ?? 2), primary: !plan.losslessAudio))
+        } else if plan.stereoFallback != nil {
             renditions.append(.init(prefix: "audio0", label: "AAC Stereo", language: plan.audio.tags?.language, subtitle: false))
         }
         let cache = try await CachedHLS(workspace: workspace, duration: duration, fragmented: fragmented,
                                       preferences: preferences, starts: remuxTimeline?.starts, renditions: renditions,
-                                      continuous: continuousRenditions && remuxTimeline != nil) { index, start, length, directory in
+                                      continuous: continuousRenditions && remuxTimeline != nil, externalAudio: separateAudio) { index, start, length, directory in
             return try await PreparationTrace.$current.withValue(trace) {
             trace?.update {
                 $0.chunkIndex = index; $0.requestedSeconds = length; $0.producedSeconds = nil
@@ -1522,11 +1687,21 @@ public struct MediaPreparer: Sendable {
             }
             trace?.mark(.chunkBoundaryProbe)
             var chunk = arguments
+            if separateAudio {
+                let audioMappings = ["\(plan.audioInput):\(plan.audio.index)", "1:\(plan.audio.index)"]
+                for at in chunk.indices.reversed() where chunk[at] == "-map" && at + 1 < chunk.count && audioMappings.contains(chunk[at + 1]) {
+                    chunk.removeSubrange(at...at + 1)
+                }
+                for flag in ["-c:a", "-ac", "-ar", "-b:a", "-af", "-c:a:0", "-c:a:1", "-ac:a:0", "-ac:a:1", "-ar:a:0", "-ar:a:1", "-b:a:0", "-b:a:1", "-sample_fmt:a:0", "-frame_size:a:0", "-metadata:s:a:0", "-metadata:s:a:1", "-disposition:a:0", "-disposition:a:1"] {
+                    while let at = chunk.firstIndex(of: flag) { chunk.removeSubrange(at...at + 1) }
+                }
+                chunk += ["-an"]
+            }
             var leadingPictureAllowance = plan.video.codec_name == "hevc"
                 ? remuxTimeline?.presentationReorderAllowance ?? 0.15 : 0.15
             // The main rendition keeps original Dolby; its AAC alternative is
             // a separately selectable rendition generated under the same lease.
-            if let fallback = plan.stereoFallback {
+            if !separateAudio, let fallback = plan.stereoFallback {
                 let mapping = "\(plan.audioInput):\(fallback.index)"
                 if let map = chunk.indices.reversed().first(where: { chunk[$0] == "-map" && $0 + 1 < chunk.count && chunk[$0 + 1] == mapping }) {
                     chunk.removeSubrange(map...map + 1)
@@ -1563,7 +1738,9 @@ public struct MediaPreparer: Sendable {
                     let firstPTS = Double(remuxTimeline.cuts[0].pts) * remuxTimeline.videoTimeBase
                     output[offset + 1] = MediaClock.seconds(10 - firstPTS)
                 }
-                if plan.audioAction == .convert {
+                if separateAudio {
+                    if let at = output.firstIndex(of: "-bsf:a") { output.removeSubrange(at...at + 1) }
+                } else if plan.audioAction == .convert {
                     if let at = output.firstIndex(of: "-bsf:a") { output.removeSubrange(at...at + 1) }
                     let origin = Double(remuxTimeline.cuts[index].pts) * remuxTimeline.videoTimeBase
                     output += ["-af", "atrim=start=\(MediaClock.seconds(origin)):end=\(MediaClock.seconds(origin + length)),asetpts=PTS-STARTPTS+\(MediaClock.seconds(origin))/TB"]
@@ -1581,7 +1758,8 @@ public struct MediaPreparer: Sendable {
                     chunk.insert(contentsOf: ["-ss", MediaClock.seconds(start)], at: offset)
                 }
                 if let filter = chunk.firstIndex(of: "-vf") { chunk[filter + 1] += ",setpts=PTS-STARTPTS" }
-                chunk += ["-af", "asetpts=PTS-STARTPTS,apad", "-t", MediaClock.seconds(length)]
+                if !separateAudio { chunk += ["-af", "asetpts=PTS-STARTPTS,apad"] }
+                chunk += ["-t", MediaClock.seconds(length)]
             }
             let initialization = fragmented ? String(format: "init%06d.mp4", index) : "init.mp4"
             if remuxTimeline != nil, continuousRenditions {
@@ -1621,12 +1799,20 @@ public struct MediaPreparer: Sendable {
             guard ChunkOutputCheck.accepts(produced: manifest.duration, requested: length,
                                           final: start + length >= duration - 0.001,
                                           leadingPictureAllowance: leadingPictureAllowance) else { throw PreparationFailure.failed }
-            try Self.validateConverted(inspectedProbe, plan: plan)
+            try Self.validateConverted(inspectedProbe, plan: plan, requireAudio: !separateAudio)
             let inspectedVideo = inspectedProbe.streams.first { $0.codec_type == "video" }
             let inspected = (height: inspectedVideo?.height, frameRate: inspectedVideo?.frameRate)
             let videoPTS = Double(inspectedVideo?.start_time ?? "") ?? 0
             guard videoPTS.isFinite, videoPTS >= 0, videoPTS < duration + 60 else { throw PreparationFailure.failed }
-            if let source, let fallback = plan.stereoFallback {
+            if separateAudio, let remuxTimeline {
+                if plan.losslessAudio {
+                    try await progressiveAudio(source: source, plan: plan, timeline: remuxTimeline, lossless: true,
+                                               index: index, start: start, length: length, directory: directory, executable: executable, workspace: workspace)
+                }
+                try await progressiveAudio(source: source, plan: plan, timeline: remuxTimeline, lossless: false,
+                                           index: index, start: start, length: length, directory: directory, executable: executable, workspace: workspace)
+            }
+            if !separateAudio, let fallback = plan.stereoFallback {
                 trace?.mark(.fallbackAudioMux)
                 let input = source.audio?.url ?? source.url
                 let headers = source.audio?.headers ?? source.headers
@@ -1669,36 +1855,72 @@ public struct MediaPreparer: Sendable {
                 _ = try await HelperProcess.run(executable: executable, arguments: audio, timeout: timeout,
                     outputLimit: 4096, monitor: { try workspace.checkSize(maximumBytes) })
             }
-            let origin = remuxTimeline.map { Double($0.cuts[index].pts) * $0.videoTimeBase } ?? start
-            for (track, entry) in indexedSubtitles.enumerated() {
-                trace?.mark(.subtitleRead)
-                let file = directory.appendingPathComponent("subtitle\(track)-input.mkv")
-                let output = directory.appendingPathComponent(String(format: "subtitle%d-segment%06d.vtt", track, index))
-                if let data = try await entry.0.fragment(track: entry.1, start: origin, end: origin + length) {
-                    try data.write(to: file)
-                    try workspace.checkSize(maximumBytes)
-                    defer { try? FileManager.default.removeItem(at: file) }
-                    trace?.mark(.subtitleMux)
-                    _ = try await HelperProcess.run(executable: executable,
-                        arguments: ["-v", "error", "-nostdin", "-n", "-copyts", "-i", file.path, "-map", "0:s:0", "-c:s", "webvtt", output.path],
-                        timeout: timeout, outputLimit: 4096, monitor: { try workspace.checkSize(maximumBytes) })
-                } else { try Data("WEBVTT\n\n".utf8).write(to: output) }
-                let text = try String(contentsOf: output, encoding: .utf8)
-                guard text.hasPrefix("WEBVTT\n") else { throw PreparationFailure.failed }
-                let millis = Int64((max(0, origin) * 1000).rounded())
-                let stamp = String(format: "%02lld:%02lld:%02lld.%03lld", millis / 3_600_000, millis / 60_000 % 60, millis / 1000 % 60, millis % 1000)
-                let mapped = "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:\(stamp),MPEGTS:\(Int64((videoPTS * 90_000).rounded()))\n" + text.dropFirst(7)
-                try Data(mapped.utf8).write(to: output, options: .atomic)
-            }
-            if let externalSubtitles {
-                try externalSubtitles.segment(start: start, end: start + length, mediaTimestamp: videoPTS)
-                    .write(to: directory.appendingPathComponent(String(format: "external-segment%06d.vtt", index)), options: .atomic)
-            }
+            try await writeTextSubtitles(textTracks, index: index, start: start, length: length,
+                origin: remuxTimeline.map { Double($0.cuts[index].pts) * $0.videoTimeBase } ?? start,
+                mediaTimestamp: videoPTS, directory: directory, workspace: workspace, ffmpeg: executable)
             // CachedHLS prunes released chunks before checking the shared quota.
             return inspected
             }
         }
         return try await publish(cache: cache, workspace: workspace, host: host, duration: duration, plan: plan, startPosition: startPosition)
+    }
+
+    private func progressiveAudio(source: ResolvedSource, plan: PreparationPlan, timeline: RemuxTimeline, lossless: Bool,
+                                  index: Int, start: Double, length: Double, directory: URL, executable: String,
+                                  workspace: PreparationWorkspace) async throws {
+        let prefix = lossless ? "audio1" : "audio0"
+        let rate = lossless ? (Int(plan.audio.sample_rate ?? "") ?? 48_000) : 48_000
+        let frame = lossless ? 4096.0 : 1024.0
+        func edge(_ seconds: Double) -> Int64 { Int64(max(0, ceil(seconds * Double(rate) / frame - 1e-7))) * Int64(frame) }
+        let first = edge(start), end = edge(start + length)
+        let preroll = Int64(ceil(0.3 * Double(rate) / frame)) * Int64(frame)
+        let decode = max(0, first - preroll)
+        let origin = Double(timeline.cuts[0].pts) * timeline.videoTimeBase
+        let inputOffset = origin - timeline.sourceStart
+        let delay = source.audioProcessing.delaySeconds
+        let audioOffset = source.audio == nil ? 0 : timeline.audioOffset
+        let seek = max(0, Double(decode) / Double(rate) + inputOffset - delay)
+        var args = ["-v", "error", "-nostdin", "-n", "-copyts", "-noaccurate_seek", "-ss", MediaClock.seconds(seek)]
+        args += try Self.inputArguments(url: source.audio?.url ?? source.url, headers: source.audio?.headers ?? source.headers)
+        args += ["-map", "0:\(plan.audio.index)", "-vn", "-sn", "-dn"]
+        if lossless { args += ["-c:a", "flac", "-sample_fmt", "s32", "-frame_size", "4096", "-strict", "-2"] }
+        else { args += ["-c:a", "aac", "-ac", String(min(2, plan.audio.channels ?? 2)), "-b:a", "160k"] }
+        // Coarse Matroska clocks must be anchored before cutting decoded samples.
+        var filters: [String] = []
+        if plan.audio.codec_name == "truehd", seek > 0 {
+            let inputRate = Int(plan.audio.sample_rate ?? "") ?? rate
+            let frameSamples = inputRate / 1200
+            let declaredStart = Double(plan.audio.start_time ?? "") ?? 0
+            // A TrueHD decoder's first post-seek timestamp can precede its actual samples.
+            filters.append("aselect='if(ld(0),1,if(gt(n,0)*eq(mod(round((pts*TB-\(MediaClock.seconds(declaredStart)))*\(inputRate)),\(frameSamples)),0),st(0,1),0))'")
+            filters.append("asetpts=N/SR/TB+STARTPTS")
+        } else if let block = plan.audio.fixedFLACBlockSamples {
+            let declaredStart = Double(plan.audio.start_time ?? "") ?? 0
+            filters.append("asetpts='(N+round((STARTPTS*TB-\(MediaClock.seconds(declaredStart)))*SR/\(block))*\(block))/SR/TB+\(MediaClock.seconds(declaredStart))/TB'")
+        } else if plan.audio.codec_name == "dts" {
+            let declaredStart = Double(plan.audio.start_time ?? "") ?? 0
+            filters.append("asetpts='(N+if(eq(N,0),st(0,round((STARTPTS*TB-\(MediaClock.seconds(declaredStart)))*SR/NB_SAMPLES)*NB_SAMPLES),ld(0)))/SR/TB+\(MediaClock.seconds(declaredStart))/TB'")
+        } else {
+            filters.append("asetpts=N/SR/TB+STARTPTS")
+        }
+        filters.append("asetpts=PTS-\(MediaClock.seconds(origin))/TB+\(MediaClock.seconds(audioOffset + delay))/TB")
+        if source.audioProcessing.nightMode {
+            filters += ["acompressor=threshold=0.125:ratio=4:attack=20:release=250:makeup=2", "alimiter=limit=0.8:level=0:latency=1"]
+        }
+        let padding = Int(ceil((abs(delay) + 2) * Double(rate))) + Int(frame) * 2
+        // first_pts uses input samples; normalize the rate before applying the output cut grid.
+        if Int(plan.audio.sample_rate ?? "") != rate { filters.append("aresample=\(rate)") }
+        filters += ["aresample=\(rate):first_pts=\(decode)", "apad=pad_len=\(padding)"]
+        args += ["-af", filters.joined(separator: ","), "-ar", String(rate), "-frames:a", String((end - decode) / Int64(frame)),
+                 "-bsf:a", "noise=amount=0:drop='lt(pts,\(first))+gte(pts,\(end))'",
+                 "-avoid_negative_ts", "disabled", "-output_ts_offset", "10",
+                 "-hls_segment_options", "use_editlist=0:movflags=+frag_discont:avoid_negative_ts=disabled",
+                 "-f", "hls", "-hls_segment_type", "fmp4", "-hls_time", "86400", "-hls_playlist_type", "vod",
+                 "-hls_fmp4_init_filename", String(format: "\(prefix)-init%06d.mp4", index),
+                 "-hls_segment_filename", directory.appendingPathComponent(prefix + "-segment%06d.m4s").path,
+                 "-start_number", String(index), directory.appendingPathComponent(prefix + "-part.m3u8").path]
+        _ = try await HelperProcess.run(executable: executable, arguments: args, timeout: index == 0 ? startupTimeout : timeout,
+                                       outputLimit: 4096, monitor: { try workspace.checkSize(maximumBytes) })
     }
 
     private func publish(cache: CachedHLS, workspace: PreparationWorkspace, host: String,
@@ -2240,7 +2462,7 @@ public struct MediaPreparer: Sendable {
         let losslessAudio: Bool
         let enhancement: VideoEnhancement
         var fragmentedHLS: Bool {
-            enhancement.targetHeight == 2160 || (videoAction == .copy && video.codec_name == "hevc")
+            losslessAudio || enhancement.targetHeight == 2160 || (videoAction == .copy && video.codec_name == "hevc")
         }
         var path: PlaybackPath {
             if videoAction == .convert { return .videoConversion }
@@ -2254,7 +2476,7 @@ public struct MediaPreparer: Sendable {
     private static func plan(videoInput: Probe, audioInput: Probe, separateAudio: Bool,
                              policy: ConversionPolicy, enhancement: VideoEnhancement,
                              appleProcessing: Bool = false, preserveSurround: Bool = true,
-                             forceAudioConversion: Bool = false, losslessAudio: Bool = false) throws -> PreparationPlan {
+                             forceAudioConversion: Bool = false, progressiveAudio: Bool = false, losslessAudio: Bool = false) throws -> PreparationPlan {
         // A Dolby Vision enhancement layer muxed as its own track (profile 7
         // dual-track files) is never a candidate: it has no base layer of its
         // own and isn't a displayable picture.
@@ -2289,7 +2511,7 @@ public struct MediaPreparer: Sendable {
             }
         } else if let lossless {
             audio = lossless
-            audioAction = lossless.codec_name == "flac" && !forceAudioConversion ? .copy : .convert
+            audioAction = lossless.codec_name == "flac" && !forceAudioConversion && !progressiveAudio ? .copy : .convert
             stereoFallback = lossless
             stereoFallbackAction = .convert
             usesLossless = true
@@ -2574,8 +2796,8 @@ public struct MediaPreparer: Sendable {
         } else {
             options = try Self.inputOptions(headers: headers, hls: hls)
         }
-        let arguments = ["-v", "error"] + options + ["-show_entries",
-            "format=duration,size,format_name,start_time:stream=time_base,start_time,index,codec_type,codec_name,has_b_frames,codec_tag_string,pix_fmt,width,height,profile,channels,sample_rate,bits_per_raw_sample,color_range,color_transfer,color_primaries,color_space,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data:stream_tags=language,title"
+        let arguments = ["-v", "error"] + options + ["-show_data", "-show_entries",
+            "format=duration,size,format_name,start_time:stream=time_base,start_time,index,codec_type,codec_name,has_b_frames,codec_tag_string,pix_fmt,width,height,profile,channels,sample_rate,bits_per_raw_sample,extradata,color_range,color_transfer,color_primaries,color_space,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data:stream_tags=language,title"
                 + (inspectClocks ? ":packet=stream_index,pts,dts" : ""),
             "-of", "json", "-i", isLocal ? url.path : url.absoluteString]
         let data = try await runProbe(executable: executable, arguments: arguments,
@@ -2751,6 +2973,21 @@ public struct MediaPreparer: Sendable {
         let channels: Int?
         let sample_rate: String?
         let bits_per_raw_sample: String?
+        let extradata: String?
+        var recoverableTrueHDClock: Bool {
+            guard let rate = Int(sample_rate ?? ""), rate % 1200 == 0,
+                  let tick = try? RemuxTimeline.timeBase(time_base) else { return false }
+            return tick * Double(rate) / 2 < Double(rate / 1200)
+        }
+        var fixedFLACBlockSamples: Int? {
+            guard codec_name == "flac", let first = extradata?.split(separator: "\n").first(where: { $0.hasPrefix("00000000:") }),
+                  let fields = first.split(separator: ":", maxSplits: 1).last else { return nil }
+            let words = fields.split(whereSeparator: \.isWhitespace)
+            guard words.count >= 2, let minimum = Int(words[0], radix: 16), let maximum = Int(words[1], radix: 16),
+                  minimum > 0, minimum == maximum, let rate = Double(sample_rate ?? ""),
+                  let tick = try? RemuxTimeline.timeBase(time_base), Double(minimum) > tick * rate else { return nil }
+            return minimum
+        }
         let color_transfer: String?
         let color_range: String?
         let color_primaries: String?

@@ -225,7 +225,7 @@ struct VideoMenuView: View {
                 Toggle("Night mode", isOn: $draftNightMode)
                     .toggleStyle(.checkbox)
                     .disabled(isLive || draftAction != .original)
-                Text("File-based video at Original quality. Prepares the whole file and re-encodes audio; positive delay plays audio later.")
+                Text("File-based video at Original quality. Re-encodes audio in a rolling cache; positive delay plays audio later.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Divider()
@@ -366,7 +366,7 @@ struct VideoMenuView: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowsOtherFileTypes = false
-        panel.allowedContentTypes = ["srt", "vtt"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = ["srt", "vtt", "ass", "ssa"].compactMap { UTType(filenameExtension: $0) }
         let session = controller.subtitleImportSessionID
         let completion: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let file = panel.url else { return }

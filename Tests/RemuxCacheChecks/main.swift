@@ -21,9 +21,9 @@ struct RemuxCacheChecks {
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let defaults = UserDefaults(suiteName: "AirThrow.RemuxChecks.\(UUID().uuidString)")!
-        try check(!PreparationPreferences.current(defaults).remuxCache, "Experimental remux was enabled by default")
-        defaults.set(true, forKey: PreparationPreferences.remuxCacheKey)
-        try check(PreparationPreferences.current(defaults).remuxCache, "Remux preference did not persist")
+        try check(PreparationPreferences.current(defaults).remuxCache, "Progressive remux is not the default")
+        defaults.set(false, forKey: PreparationPreferences.remuxCacheKey)
+        try check(PreparationPreferences.current(defaults).remuxCache, "Legacy experimental preference disabled the new default")
         defaults.removeObject(forKey: PreparationPreferences.remuxCacheKey)
         let base = CommandLine.arguments.count > 2 && CommandLine.arguments[2].hasPrefix("http") ? URL(string: CommandLine.arguments[2]) : nil
         var cases = ["remux-h264.mkv", "remux-hevc.mkv", "remux-variable.mp4"]

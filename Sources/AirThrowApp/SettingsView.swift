@@ -101,7 +101,7 @@ struct SettingsView: View {
     @AppStorage(PreparationPreferences.audioModeKey) private var preparedAudioMode = PreparedAudioMode.compatible.rawValue
     @AppStorage(PreparationPreferences.maximumGiBKey) private var preparationGiB = 2
     @AppStorage(PreparationPreferences.retainAllKey) private var retainAll = false
-    @AppStorage(PreparationPreferences.remuxCacheKey) private var remuxCache = false
+    @AppStorage(PreparationPreferences.completeFileKey) private var completeFile = false
     @AppStorage(PreparationPreferences.windowSecondsKey) private var windowSeconds = 60
     var preferences: UserDefaults = .standard
     @State private var upscalerRanking = VideoUpscaler.defaultRanking
@@ -139,7 +139,7 @@ struct SettingsView: View {
                     Text("Compatible").tag(PreparedAudioMode.compatible.rawValue)
                     Text("Lossless (FLAC)").tag(PreparedAudioMode.lossless.rawValue)
                 }
-                Text("Lossless preserves supported audio channels for compatible receivers and keeps an AAC stereo alternative. Finite Original video is prepared completely before playback. Applies to the next prepared video; Dolby passthrough is unchanged.")
+                Text("Lossless preserves supported audio channels for compatible receivers and keeps an AAC stereo alternative. Compatible files use a rolling playback cache. Applies to the next prepared video; Dolby passthrough is unchanged.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Toggle("Avoid video re-encoding", isOn: Binding(
@@ -229,9 +229,8 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Toggle("Keep all prepared video", isOn: $retainAll)
-                Toggle("Remux on demand (experimental)", isOn: $remuxCache)
-                    .disabled(retainAll)
-                    .help("Requires a seekable source with compatible video and a usable index. Changes apply to the next load.")
+                Toggle("Prepare the whole file before playback", isOn: $completeFile)
+                    .help("Compatibility backup. Uses more space and delays playback; applies to the next load.")
                 Text("Copies video in parts within the preparation space limit. Audio may be converted per part; indexed Matroska text subtitles remain selectable. Works with local files and compatible remote shares.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

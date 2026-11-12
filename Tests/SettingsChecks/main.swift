@@ -110,6 +110,16 @@ struct SettingsChecks {
         let suite = "airthrow-settings-checks-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
+        let preparation = PreparationPreferences.current(defaults)
+        try check(preparation.remuxCache && !preparation.completeFile,
+                  "Progressive preparation must be the default")
+        defaults.set(false, forKey: PreparationPreferences.remuxCacheKey)
+        try check(PreparationPreferences.current(defaults).remuxCache,
+                  "An old experimental preference disabled progressive preparation")
+        defaults.set(true, forKey: PreparationPreferences.completeFileKey)
+        try check(PreparationPreferences.current(defaults).completeFile,
+                  "Explicit complete-file backup preference was ignored")
+        print("PASS progressive preparation default, legacy preference migration and explicit complete backup")
         for service in WebsiteService.allCases {
             try check(WebsiteCookiePreference.source(service, defaults: defaults) == .none, "Default supplied cookies")
         }

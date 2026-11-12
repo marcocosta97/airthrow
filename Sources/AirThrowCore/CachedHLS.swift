@@ -35,6 +35,9 @@ final class CachedHLS {
         let label: String
         let language: String?
         let subtitle: Bool
+        var codec: String? = nil
+        var channels: Int? = nil
+        var primary = false
     }
     private let renditions: [Rendition]
     private let maximumBytes: Int64
@@ -70,12 +73,12 @@ final class CachedHLS {
     private(set) var videoHeight: Int?
     private(set) var videoFrameRate: Double?
     private let starts: [Double]
-    private var masterPlaylist: (header: String, variant: String)?
+    private var masterPlaylist: (header: String, variants: [String])?
     private var peakBandwidth = 1
     var count: Int { starts.count }
 
     init(workspace: PreparationWorkspace, duration: Double, fragmented: Bool,
-         preferences: PreparationPreferences, starts: [Double]? = nil, renditions: [Rendition] = [], continuous: Bool = false,
+         preferences: PreparationPreferences, starts: [Double]? = nil, renditions: [Rendition] = [], continuous: Bool = false, externalAudio: Bool = false,
          generate: @escaping @Sendable (Int, Double, Double, URL) async throws -> (height: Int?, frameRate: Double?)) throws {
         self.workspace = workspace; self.duration = duration; self.fragmented = fragmented
         self.renditions = renditions
@@ -110,7 +113,7 @@ final class CachedHLS {
             var master = "#EXTM3U\n#EXT-X-VERSION:7\n"
             let audio = renditions.contains { !$0.subtitle }
             let subtitles = renditions.contains { $0.subtitle }
-            if audio { master += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Original\",DEFAULT=YES,AUTOSELECT=YES\n" }
+            if audio && !externalAudio { master += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Original\",DEFAULT=YES,AUTOSELECT=YES\n" }
             for rendition in renditions {
                 var text = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:\(target)\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n"
                 for index in 0..<count {
@@ -122,22 +125,23 @@ final class CachedHLS {
                 text += "#EXT-X-ENDLIST\n"
                 try Data(text.utf8).write(to: workspace.directory.appendingPathComponent(rendition.prefix + ".m3u8"), options: .atomic)
                 let kind = rendition.subtitle ? "SUBTITLES" : "AUDIO"
-                let group = rendition.subtitle ? "subtitles" : "audio"
-                master += "#EXT-X-MEDIA:TYPE=\(kind),GROUP-ID=\"\(group)\",NAME=\"\(quoted(rendition.label))\",DEFAULT=NO,AUTOSELECT=YES"
+                let group = rendition.subtitle ? "subtitles" : (rendition.codec.map { "audio-" + $0 + "-" + String(rendition.channels ?? 2) } ?? "audio")
+                master += "#EXT-X-MEDIA:TYPE=\(kind),GROUP-ID=\"\(group)\",NAME=\"\(quoted(rendition.label))\",DEFAULT=\(rendition.primary ? "YES" : "NO"),AUTOSELECT=YES"
+                if let channels = rendition.channels, !rendition.subtitle { master += ",CHANNELS=\"\(channels)\"" }
                 if let language = rendition.language { master += ",LANGUAGE=\"\(quoted(language))\"" }
                 master += ",URI=\"\(rendition.prefix).m3u8\"\n"
             }
-            var variant = ""
-            if audio { variant += ",AUDIO=\"audio\"" }
-            if subtitles { variant += ",SUBTITLES=\"subtitles\"" }
-            masterPlaylist = (master, variant + "\nstream_0.m3u8\n")
+            let subtitleAttribute = subtitles ? ",SUBTITLES=\"subtitles\"" : ""
+            let audioGroups = externalAudio ? renditions.filter { !$0.subtitle }.map { "audio-" + ($0.codec ?? "aac") + "-" + String($0.channels ?? 2) } : (audio ? ["audio"] : [])
+            let variants = audioGroups.isEmpty ? [subtitleAttribute + "\nstream_0.m3u8\n"] : audioGroups.map { ",AUDIO=\"\($0)\"" + subtitleAttribute + "\nstream_0.m3u8\n" }
+            masterPlaylist = (master, variants)
             try writeMasterPlaylist()
         }
     }
 
     private func writeMasterPlaylist() throws {
         guard let masterPlaylist else { return }
-        let text = masterPlaylist.header + "#EXT-X-STREAM-INF:BANDWIDTH=\(peakBandwidth)" + masterPlaylist.variant
+        let text = masterPlaylist.header + masterPlaylist.variants.map { "#EXT-X-STREAM-INF:BANDWIDTH=\(peakBandwidth)" + $0 }.joined()
         try Data(text.utf8).write(to: workspace.directory.appendingPathComponent("media.m3u8"), options: .atomic)
     }
 

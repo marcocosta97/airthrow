@@ -157,6 +157,14 @@ jobs:
         if: matrix.group == 'preparation'
         run: python3 scripts/audio-processing-checks.py
 
+      - name: Bounded progressive FLAC and sample continuity
+        if: matrix.group == 'preparation'
+        run: python3 scripts/progressive-audio-checks.py
+
+      - name: Timeline previews and cancellation
+        if: matrix.group == 'controller'
+        run: python3 scripts/timeline-preview-checks.py
+
   media:
     name: Media correctness checks
     needs: media-suites
