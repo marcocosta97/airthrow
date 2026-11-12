@@ -143,6 +143,8 @@ final class PlaybackController: ObservableObject {
     @Published var inspectorPage: InspectorPage = .history
     @Published private(set) var sourceInput: String?
     private let historyStore: MediaHistoryStore
+    private let videoPlaylistStore: VideoPlaylistStore
+    @Published private(set) var videoPlaylists: [VideoPlaylist] = []
     @Published private(set) var localDebugPlayback = false
     @Published private(set) var playbackLogEnabled: Bool
     @Published private(set) var playbackLogFailed = false
@@ -425,6 +427,7 @@ final class PlaybackController: ObservableObject {
          checkHTTPAuthentication: (@MainActor @Sendable (URL, HTTPLoginCredentials?) async throws -> HTTPLoginChallenge?)? = nil,
          loadIPTVCatalog: @escaping @Sendable (URL) async throws -> IPTVCatalog = { try await IPTVCatalogLoader.load($0) },
          historyStore: MediaHistoryStore? = nil,
+         videoPlaylistStore: VideoPlaylistStore? = nil,
          allowVideoConversion: Bool? = nil,
          preferQuality: Bool? = nil,
          playbackDefaults: UserDefaults = .standard,
@@ -458,7 +461,11 @@ final class PlaybackController: ObservableObject {
         self.xtreamCatalogStore = xtreamCatalogStore
         self.xtreamCatalogDefaults = xtreamCatalogDefaults
         self.saveXtreamCatalogs = xtreamCatalogDefaults.bool(forKey: XtreamCatalogStore.preferenceKey)
-        self.historyStore = historyStore ?? MediaHistoryStore(defaults: resolveSource == nil && resolveCandidates == nil ? .standard : nil)
+        self.videoPlaylistStore = videoPlaylistStore ?? VideoPlaylistStore(defaults: historyStore == nil && resolveSource == nil && resolveCandidates == nil ? .standard : nil)
+        self.videoPlaylists = self.videoPlaylistStore.playlists
+        self.historyStore = historyStore ?? MediaHistoryStore(defaults: resolveSource == nil && resolveCandidates == nil ? .standard : nil,
+                                                             retainedEntryIDs: self.videoPlaylistStore.historyIDs)
+        self.historyStore.retainPlaylistEntries(self.videoPlaylistStore.historyIDs)
         self.history = self.historyStore.entries
         self.loadIPTVCatalog = loadIPTVCatalog
         // Injected resolvers in offline checks keep their original contract.
@@ -659,9 +666,114 @@ final class PlaybackController: ObservableObject {
     var recentPlaybackHistory: [MediaHistoryEntry] { history.filter { $0.kind == .video || $0.kind == .playlist } }
 
     func clearHistory() {
-        for entry in recentPlaybackHistory where !entry.isPinned { historyStore.remove(entry.id) }
+        for entry in recentPlaybackHistory where !entry.isPinned && !videoPlaylistStore.historyIDs.contains(entry.id) {
+            historyStore.remove(entry.id)
+        }
         publishHistoryChange()
+        if recentPlaybackHistory.contains(where: { videoPlaylistStore.historyIDs.contains($0.id) }) {
+            notice = "Saved playlist videos remain in History. Remove a video individually to make its playlist references unavailable."
+        }
     }
+    @discardableResult
+    func createVideoPlaylist(name: String, savingQueue: Bool = false) throws -> UUID {
+        defer { historyStore.retainPlaylistEntries(videoPlaylistStore.historyIDs); publishHistoryChange() }
+        let entries = savingQueue ? try savedQueueEntries() : []
+        let id = try videoPlaylistStore.create(name: name, entries: entries)
+        videoPlaylists = videoPlaylistStore.playlists
+        return id
+    }
+    func renameVideoPlaylist(_ id: UUID, name: String) throws {
+        try videoPlaylistStore.rename(id, name: name); publishVideoPlaylists()
+    }
+    func deleteVideoPlaylist(_ id: UUID) throws {
+        try videoPlaylistStore.remove(id); publishVideoPlaylists()
+    }
+    func addHistoryVideo(_ historyID: UUID, to playlistID: UUID) throws {
+        guard let entry = history.first(where: { $0.id == historyID && $0.kind == .video }) else {
+            throw AppFailure(.invalidRequest, "This video is no longer available in History.")
+        }
+        try videoPlaylistStore.append([VideoPlaylist.Entry(historyID: entry.id, title: entry.title)], to: playlistID)
+        publishVideoPlaylists()
+    }
+    func addVideo(_ input: String, to playlistID: UUID) throws {
+        let source = try MediaInput.source(input)
+        guard !IPTVPlaylist.isCatalogSource(source), SourceResolver.playlistPage(source) == nil else {
+            throw AppFailure(.invalidRequest, "Add a single video here. Channel connections belong in Sources.")
+        }
+        defer { historyStore.retainPlaylistEntries(videoPlaylistStore.historyIDs); publishHistoryChange() }
+        guard let id = historyStore.record(source, title: Self.queueTitle(for: source), kind: .video, retainForPlaylist: true),
+              let entry = historyStore.entries.first(where: { $0.id == id }) else {
+            throw AppFailure(.invalidRequest, historyStore.credentialError ?? "This video could not be saved.")
+        }
+        try videoPlaylistStore.append([VideoPlaylist.Entry(historyID: id, title: entry.title)], to: playlistID)
+        publishVideoPlaylists()
+    }
+    func appendQueue(toVideoPlaylist id: UUID) throws {
+        defer { historyStore.retainPlaylistEntries(videoPlaylistStore.historyIDs); publishHistoryChange() }
+        try videoPlaylistStore.append(savedQueueEntries(), to: id); publishVideoPlaylists()
+    }
+    func removeVideoPlaylistEntry(_ entryID: UUID, from id: UUID) throws {
+        try videoPlaylistStore.removeEntry(entryID, from: id); publishVideoPlaylists()
+    }
+    func moveVideoPlaylistEntries(in id: UUID, from offsets: IndexSet, to destination: Int) throws {
+        try videoPlaylistStore.moveEntries(in: id, from: offsets, to: destination); publishVideoPlaylists()
+    }
+    func videoPlaylistEntryAvailable(_ entry: VideoPlaylist.Entry) -> Bool {
+        history.contains { $0.id == entry.historyID && $0.kind == .video }
+    }
+    func loadVideoPlaylist(_ id: UUID, startingAt entryID: UUID? = nil, play: Bool = false) throws {
+        guard let playlist = videoPlaylists.first(where: { $0.id == id }), !playlist.entries.isEmpty else {
+            throw AppFailure(.invalidRequest, "Add a video to this playlist first.")
+        }
+        let entries = playlist.entries.map { saved -> PlaylistEntry in
+            guard let entry = history.first(where: { $0.id == saved.historyID && $0.kind == .video }),
+                  let source = try? historyStore.source(for: entry) else {
+                return PlaylistEntry(url: nil, title: saved.title, unavailableReason: "Source unavailable")
+            }
+            return PlaylistEntry(url: source, title: saved.title)
+        }
+        let index: Int
+        if let entryID {
+            guard let found = playlist.entries.firstIndex(where: { $0.id == entryID }), entries[found].url != nil else {
+                throw AppFailure(.invalidRequest, "This video is unavailable. Add it again from its source.")
+            }
+            index = found
+        } else {
+            guard let found = entries.firstIndex(where: { $0.url != nil }) else {
+                throw AppFailure(.invalidRequest, "These videos are unavailable. Add them again from their sources.")
+            }
+            index = found
+        }
+        cancelIPTVImport()
+        sourceInput = ""
+        queue = QueueState(title: playlist.name, entries: entries, truncated: false, currentIndex: index,
+                           skipped: Set(entries.indices.filter { entries[$0].url == nil }))
+        inspectorPage = .playlist
+        let autoplay = play || autoplayVideos
+        loadQueueItem(at: index, direction: 1, autoplay: autoplay,
+                      waitForReceiver: autoplay && !playbackOutputAvailable)
+    }
+    private func savedQueueEntries() throws -> [VideoPlaylist.Entry] {
+        let entries = queue?.entries ?? originalSourceURL.map { [PlaylistEntry(url: $0, title: title)] } ?? []
+        guard !entries.isEmpty, entries.count <= VideoPlaylistStore.maximumEntries else {
+            throw AppFailure(.invalidRequest, "Load a queue with up to 100 videos before saving it.")
+        }
+        return try entries.map { entry in
+            guard let source = entry.url else {
+                return VideoPlaylist.Entry(historyID: UUID(), title: entry.title)
+            }
+            guard let id = historyStore.record(source, title: entry.title, kind: .video, retainForPlaylist: true),
+                  let stored = historyStore.entries.first(where: { $0.id == id }) else {
+                throw AppFailure(.invalidRequest, historyStore.credentialError ?? "A queued video could not be saved.")
+            }
+            return VideoPlaylist.Entry(historyID: id, title: stored.title)
+        }
+    }
+    private func publishVideoPlaylists() {
+        historyStore.retainPlaylistEntries(videoPlaylistStore.historyIDs)
+        videoPlaylists = videoPlaylistStore.playlists
+    }
+
     private func recordHistory(_ url: URL, title: String, kind: MediaHistoryEntry.Kind) {
         let id = historyStore.record(url, title: title, kind: kind)
         if kind == .video {

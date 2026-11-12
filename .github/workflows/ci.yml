@@ -69,6 +69,13 @@ jobs:
       - name: History credential storage checks (headless)
         run: python3 scripts/history-credential-checks.py
 
+      - name: Personal playlists and shared queue checks
+        run: |
+          python3 scripts/check_build.py VideoPlaylistChecks
+          build/checks/VideoPlaylistChecks
+          python3 scripts/check_build.py VideoPlaylistControllerChecks
+          build/checks/VideoPlaylistControllerChecks
+
       - name: Settings checks
         run: |
           python3 scripts/check_build.py SettingsChecks

@@ -36,5 +36,5 @@ def build_check(name, output, app_sources=()):
 
 if __name__ == "__main__":
     name = sys.argv[1]
-    app_sources = PLAYER_SOURCES + ("SettingsView.swift",) if name == "SettingsChecks" else ()
+    app_sources = PLAYER_SOURCES + ("SettingsView.swift",) if name == "SettingsChecks" else PLAYER_SOURCES if name == "VideoPlaylistControllerChecks" else ()
     build_check(name, ROOT / "build/checks" / name, app_sources)

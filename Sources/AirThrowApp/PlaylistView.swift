@@ -33,6 +33,7 @@ struct PlaylistPanel: View {
 struct PlaylistView: View {
     let queue: PlaybackQueueSnapshot
     let selectItem: (Int) -> Void
+    var saveQueue: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -40,6 +41,7 @@ struct PlaylistView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(queue.title).font(.headline).lineLimit(2).help(queue.title)
                 Spacer(minLength: 8)
+                if let saveQueue { Button("Save Queue…", action: saveQueue) }
                 Text("\(queue.currentIndex + 1) of \(queue.items.count)")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }

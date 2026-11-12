@@ -54,20 +54,22 @@ public final class MediaHistoryStore {
     public private(set) var credentialError: String?
     private var sessionOnlyReferences: Set<String> = []
     private var resolvedSources: [String: URL] = [:]
+    private var retainedEntryIDs: Set<UUID>
     public private(set) var entries: [MediaHistoryEntry]
 
-    public init(defaults: UserDefaults? = .standard, credentials: (any MediaHistoryCredentials)? = nil) {
+    public init(defaults: UserDefaults? = .standard, credentials: (any MediaHistoryCredentials)? = nil, retainedEntryIDs: Set<UUID> = []) {
+        self.retainedEntryIDs = retainedEntryIDs
         self.defaults = defaults
         self.credentials = credentials ?? (defaults == nil ? MemoryMediaHistoryCredentials() : KeychainMediaHistoryCredentials())
         var seen = Set<String>()
-        if let data = defaults?.data(forKey: Self.key), data.count <= 4 * 1024 * 1024,
+        if let data = defaults?.data(forKey: Self.key), data.count <= 32 * 1024 * 1024,
            let decoded = try? JSONDecoder().decode([MediaHistoryEntry].self, from: data) {
             let accepted = decoded.sorted(by: Self.precedes).filter {
                 Self.validURL($0.url) && !Self.containsCredentials($0.url) && $0.url.absoluteString.utf8.count <= 16_384
                     && ($0.credentialReference == nil || Self.validReference($0.credentialReference!))
                     && !$0.title.isEmpty && $0.title.count <= 200 && seen.insert(Self.identity($0.url, reference: $0.credentialReference)).inserted
             }
-            entries = Array(accepted.prefix(Self.maximumEntries))
+            entries = Self.trimmed(accepted, retaining: retainedEntryIDs)
             let kept = Set(entries.compactMap(\.credentialReference))
             let dropped = Set(decoded.compactMap(\.credentialReference)).subtracting(kept)
             for reference in dropped where Self.validReference(reference) {
@@ -79,7 +81,7 @@ public final class MediaHistoryStore {
     }
 
     @discardableResult
-    public func record(_ url: URL, title: String, kind: MediaHistoryEntry.Kind, preservingExistingTitle: Bool = false, replacing id: UUID? = nil, rememberCredentials: Bool? = nil) -> UUID? {
+    public func record(_ url: URL, title: String, kind: MediaHistoryEntry.Kind, preservingExistingTitle: Bool = false, replacing id: UUID? = nil, rememberCredentials: Bool? = nil, retainForPlaylist: Bool = false) -> UUID? {
         guard ((try? MediaInput.source(url.absoluteString)) != nil || Self.isShareVideo(url)),
               url.absoluteString.utf8.count <= 16_384 else { return nil }
         credentialError = nil
@@ -113,6 +115,7 @@ public final class MediaHistoryStore {
             catch { credentialError = MediaHistoryCredentialFailure.unavailable.message; return nil }
         }
         let id = previous?.id ?? UUID()
+        if retainForPlaylist, retainedEntryIDs.count < VideoPlaylistStore.maximumTotalEntries { retainedEntryIDs.insert(id) }
         let cleanTitle = String(title.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(200))
         let fallback = url.isFileURL ? url.lastPathComponent : (url.host ?? "Video")
         let proposedTitle = cleanTitle.isEmpty ? fallback : cleanTitle
@@ -122,8 +125,9 @@ public final class MediaHistoryStore {
                                          kind: kind, openedAt: Date(), isPinned: previous?.isPinned ?? false, credentialReference: reference,
                                          playbackPosition: previous?.playbackPosition, playbackDuration: previous?.playbackDuration), at: 0)
         let sorted = entries.sorted(by: Self.precedes)
-        entries = Array(sorted.prefix(Self.maximumEntries))
-        deleteCredentials(for: Array(sorted.dropFirst(Self.maximumEntries)))
+        entries = Self.trimmed(sorted, retaining: retainedEntryIDs)
+        let keptIDs = Set(entries.map(\.id))
+        deleteCredentials(for: sorted.filter { !keptIDs.contains($0.id) })
         if let previous, previous.credentialReference != reference { deleteCredentials(for: [previous]) }
         persist()
         return id
@@ -210,6 +214,14 @@ public final class MediaHistoryStore {
             catch { credentialError = "Could not remove saved credentials from Keychain." }
         }
     }
+    public func retainPlaylistEntries(_ ids: Set<UUID>) {
+        retainedEntryIDs = Set(ids.prefix(VideoPlaylistStore.maximumTotalEntries))
+    }
+    private static func trimmed(_ entries: [MediaHistoryEntry], retaining ids: Set<UUID>) -> [MediaHistoryEntry] {
+        let retained = Set(ids.prefix(VideoPlaylistStore.maximumTotalEntries))
+        let recent = Set(entries.lazy.filter { !retained.contains($0.id) }.prefix(maximumEntries).map(\.id))
+        return entries.filter { recent.contains($0.id) || retained.contains($0.id) }
+    }
     private static func identity(_ url: URL, reference: String?) -> String { reference ?? url.absoluteString }
     private static func validReference(_ value: String) -> Bool { UUID(uuidString: value) != nil }
     private static func containsCredentials(_ url: URL) -> Bool { MediaURLSecrets.contains(url) }
@@ -220,7 +232,9 @@ public final class MediaHistoryStore {
     }
     private func persist() {
         guard !entries.isEmpty else { defaults?.removeObject(forKey: Self.key); return }
-        if let data = try? JSONEncoder().encode(entries) { defaults?.set(data, forKey: Self.key) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        if let data = try? encoder.encode(entries) { defaults?.set(data, forKey: Self.key) }
     }
     private static func isShareVideo(_ url: URL) -> Bool {
         url.scheme == "airthrow-share" && url.host.flatMap(UUID.init(uuidString:)) != nil

@@ -6,7 +6,8 @@ import AirThrowCore
 #endif
 
 private enum LibrarySelection: Hashable {
-    case queue, history, sources
+    case queue, history, sources, videoPlaylists
+    case videoPlaylist(UUID)
     case network(NetworkLibrarySelection)
     case xtream(UUID, XtreamSection)
     case iptv(UUID)
@@ -18,6 +19,9 @@ struct LibraryShell: View {
     @ObservedObject var presentation: ControllerPresentation
     @ObservedObject private var networkLibrary: NetworkLibraryModel
     @State private var networkSelection: NetworkLibrarySelection?
+    @State private var personalPlaylistsVisible = false
+    @State private var selectedVideoPlaylistID: UUID?
+    @State private var videoPlaylistNameDraft: VideoPlaylistNameDraft?
     @State private var shareSheet = false
     @State private var editingShare: NetworkShare?
     init(controller: PlaybackController, presentation: ControllerPresentation) {
@@ -36,6 +40,10 @@ struct LibraryShell: View {
     private var sizeClass: LibrarySizeClass { LibrarySizeClass(width: width) }
     private var selection: LibrarySelection {
         if let networkSelection { return .network(networkSelection) }
+        if personalPlaylistsVisible {
+            if let selectedVideoPlaylistID { return .videoPlaylist(selectedVideoPlaylistID) }
+            return .videoPlaylists
+        }
         return switch controller.inspectorPage {
         case .playlist: .queue
         case .xtream: controller.xtreamLibrary.map { .xtream($0.id, controller.selectedXtreamSection) } ?? .sources
@@ -86,8 +94,16 @@ struct LibraryShell: View {
         .onChange(of: networkLibrary.configuration.shares.isEmpty) { _, empty in
             if empty, networkSelection != nil { networkSelection = nil; controller.showPlaylists() }
         }
+        .sheet(item: $videoPlaylistNameDraft) { draft in
+            VideoPlaylistNameSheet(controller: controller, draft: draft) { id in
+                networkSelection = nil; personalPlaylistsVisible = true; selectedVideoPlaylistID = id
+            }
+        }
         .sheet(isPresented: $shareSheet) {
             ShareConnectionSheet(model: networkLibrary, existing: editingShare)
+        }
+        .onChange(of: controller.videoPlaylists.map(\.id)) { _, ids in
+            if let selectedVideoPlaylistID, !ids.contains(selectedVideoPlaylistID) { self.selectedVideoPlaylistID = nil }
         }
         .onChange(of: controller.sourceInput, initial: true) { _, input in
             if let input { sourceDraft = input }
@@ -209,6 +225,17 @@ struct LibraryShell: View {
                 Label("Queue", systemImage: "list.bullet").tag(LibrarySelection.queue)
                 Label("History", systemImage: "clock").tag(LibrarySelection.history)
                 Label("Sources", systemImage: "rectangle.stack").tag(LibrarySelection.sources)
+                Label("Playlists", systemImage: "list.bullet.rectangle").tag(LibrarySelection.videoPlaylists)
+            }
+            Section("Personal Playlists") {
+                ForEach(controller.videoPlaylists) { playlist in
+                    Label(playlist.name, systemImage: "list.bullet.rectangle")
+                        .lineLimit(1).help(playlist.name).tag(LibrarySelection.videoPlaylist(playlist.id))
+                        .contextMenu {
+                            Button("Rename…") { videoPlaylistNameDraft = VideoPlaylistNameDraft(playlistID: playlist.id, name: playlist.name) }
+                        }
+                }
+                Button("New Playlist…", systemImage: "plus") { videoPlaylistNameDraft = VideoPlaylistNameDraft() }
             }
             Section("Shares") {
                 ForEach(networkLibrary.configuration.shares) { share in
@@ -287,12 +314,16 @@ struct LibraryShell: View {
     private var selectionBinding: Binding<LibrarySelection> {
         Binding(get: { selection }, set: { next in
             if case .network(let selection) = next {
+                personalPlaylistsVisible = false
                 networkSelection = selection
                 if case .share(let id) = selection { networkLibrary.show(id) }
                 return
             }
             networkSelection = nil
+            personalPlaylistsVisible = false
             switch next {
+            case .videoPlaylists: personalPlaylistsVisible = true; selectedVideoPlaylistID = nil
+            case .videoPlaylist(let id): personalPlaylistsVisible = true; selectedVideoPlaylistID = id
             case .network: break
             case .queue: controller.inspectorPage = .playlist
             case .history: controller.inspectorPage = .history
@@ -307,15 +338,19 @@ struct LibraryShell: View {
     @ViewBuilder private var libraryContent: some View {
         if let networkSelection {
             NetworkLibraryView(model: networkLibrary, controller: controller, selection: networkSelection)
+        } else if personalPlaylistsVisible {
+            VideoPlaylistsView(controller: controller, playlistID: selectedVideoPlaylistID,
+                               open: { selectedVideoPlaylistID = $0 }, editName: { videoPlaylistNameDraft = $0 },
+                               openedQueue: { personalPlaylistsVisible = false })
         } else { nativeLibraryContent }
     }
     @ViewBuilder private var nativeLibraryContent: some View {
         switch controller.inspectorPage {
         case .playlist:
             if let queue = controller.snapshot.queue {
-                PlaylistView(queue: queue) { index in
+                PlaylistView(queue: queue, selectItem: { index in
                     controller.perform { try controller.selectQueueItem(at: index) }
-                }
+                }, saveQueue: { videoPlaylistNameDraft = VideoPlaylistNameDraft(name: queue.title, savingQueue: true) })
             } else {
                 ContentUnavailableView {
                     Label("Nothing queued", systemImage: "list.bullet")

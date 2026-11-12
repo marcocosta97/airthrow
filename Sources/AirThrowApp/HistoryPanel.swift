@@ -38,7 +38,7 @@ struct HistoryPanel: View {
                     }
                     Button("Clear History", role: .destructive) { confirmClear = true }
                         .disabled(!controller.recentPlaybackHistory.contains(where: { !$0.isPinned }))
-                        .help("Remove all unpinned entries")
+                        .help("Remove unpinned recent videos; saved playlist sources are kept")
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "ellipsis")
@@ -104,7 +104,7 @@ struct HistoryPanel: View {
             Button("Clear History", role: .destructive) { controller.clearHistory() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Unpinned items are removed. Pinned items stay. Saved sources stay in Sources and the sidebar.")
+            Text("Unpinned recent videos are removed. Pinned videos and saved playlist videos stay. Saved connections stay in Sources.")
         }
     }
 
