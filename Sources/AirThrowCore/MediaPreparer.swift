@@ -114,6 +114,14 @@ public enum PreparationTrace {
     static func mark(_ stage: PreparationDiagnostics.Stage) { current?.mark(stage) }
 }
 
+private struct TimelinePreviewSource: Sendable {
+    let url: URL
+    let size: Int64
+    let stream: Int
+    let format: String
+    let offset: Double
+}
+
 /// Held for the lifetime of the prepared AVPlayer item. Stopping closes delivery before deleting media.
 @MainActor
 public final class PreparedMedia {
@@ -135,6 +143,9 @@ public final class PreparedMedia {
     private var sequentialPacing = PreparationPacing()
     private var sequentialSample: (seconds: Double, time: ContinuousClock.Instant)?
     private var producer: Task<Void, Never>?
+    private var previewTask: Task<Data?, Never>?
+    private var previewSource: TimelinePreviewSource?
+    private var stopped = false
     /// Memoized ready range for the non-cached progressive playlist. The
     /// playlist is re-parsed only when the file changes, so the periodic status
     /// refresh does not stat every segment for the lifetime of the item.
@@ -170,6 +181,7 @@ public final class PreparedMedia {
     /// the task value; this covers a hop where that value is no longer visible.
     fileprivate func retain(_ upstream: PreparationUpstream) {
         if self.upstream == nil { self.upstream = upstream }
+        previewSource = upstream.previewSource
     }
 
     fileprivate func retain(_ input: NativeInputPrefetch, metrics: NativeVideoMetrics) {
@@ -240,6 +252,7 @@ public final class PreparedMedia {
 
     public func waitForProducer() async {
         await producer?.value
+        _ = await previewTask?.value
         if let drainingCache {
             await drainingCache.waitForJobs()
             self.drainingCache = nil
@@ -261,9 +274,24 @@ public final class PreparedMedia {
     }
     public var usesBoundedCache: Bool { cache != nil }
     public func prepareSeek(at seconds: Double) async throws { try await cache?.prepareSeek(at: seconds) }
-    /// One frame from completed local output only, with no seek, download or production.
+    /// Decode independently; a preview never asks the playback cache to prepare a seek.
     public func timelinePreview(at seconds: Double) async -> Data? {
-        guard seconds.isFinite, seconds >= 0, let duration = sourceDuration, seconds < duration,
+        guard !stopped, !Task.isCancelled else { return nil }
+        let previous = previewTask
+        previous?.cancel()
+        let task = Task {
+            _ = await previous?.value
+            return await self.generateTimelinePreview(at: seconds)
+        }
+        previewTask = task
+        return await withTaskCancellationHandler {
+            let data = await task.value
+            return stopped || Task.isCancelled || task.isCancelled ? nil : data
+        } onCancel: { task.cancel() }
+    }
+
+    private func generateTimelinePreview(at seconds: Double) async -> Data? {
+        guard !stopped, !Task.isCancelled, seconds.isFinite, seconds >= 0, let duration = sourceDuration, seconds < duration,
               let executable = HelperExecutables(environment: ProcessInfo.processInfo.environment)
                 .executable("ffmpeg", override: "AIRTHROW_FFMPEG") else { return nil }
         let files: [URL]
@@ -272,7 +300,9 @@ public final class PreparedMedia {
         // Retain the workspace while the cancellable helper reads its files.
         let retainedWorkspace = workspace
         if let retainedCache {
-            guard let input = retainedCache.timelinePreviewInput(at: seconds) else { return nil }
+            guard let input = retainedCache.timelinePreviewInput(at: seconds) else {
+                return await sourceTimelinePreview(at: seconds, executable: executable)
+            }
             files = input.files; offset = input.offset
         } else if let retainedWorkspace, url.pathExtension == "m3u8" {
             guard let playlist = try? HLSPlaylist(directory: retainedWorkspace.directory) else { return nil }
@@ -294,12 +324,45 @@ public final class PreparedMedia {
         }
         // concat reads at most this completed segment plus its small initialization.
         let input = files.count == 1 ? files[0].path : "concat:" + files.map(\.path).joined(separator: "|")
-        return try? await HelperProcess.run(executable: executable, arguments: [
+        let data = try? await HelperProcess.run(executable: executable, arguments: [
             "-v", "error", "-nostdin", "-threads", "1", "-protocol_whitelist", "file,concat",
             "-i", input, "-ss", String(max(0, offset)), "-map", "0:v:0", "-an", "-sn", "-dn",
             "-vf", "scale=320:180:force_original_aspect_ratio=decrease", "-frames:v", "1",
             "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"
         ], timeout: .seconds(2), outputLimit: 512 * 1024)
+        return stopped || Task.isCancelled ? nil : data
+    }
+
+    private func sourceTimelinePreview(at seconds: Double, executable: String) async -> Data? {
+        guard !stopped, !Task.isCancelled, let source = previewSource else { return nil }
+        var fileServer: MediaHTTPServer?
+        var relay: HTTPMediaRelay?
+        defer { relay?.stop(); fileServer?.stop() }
+        do {
+            let input: URL
+            if source.url.isFileURL {
+                let server = try await MediaHTTPServer.start(file: source.url, host: "127.0.0.1")
+                fileServer = server
+                guard let url = server.url else { return nil }
+                input = url
+            } else { input = source.url }
+            try Task.checkCancellation()
+            guard !stopped else { return nil }
+            let bounded = try await HTTPMediaRelay.timelinePreview(source: input, size: source.size)
+            relay = bounded
+            try Task.checkCancellation()
+            guard !stopped, let url = bounded.url else { return nil }
+            let data = try await HelperProcess.run(executable: executable, arguments: [
+                "-v", "error", "-nostdin", "-threads", "1", "-protocol_whitelist", "http,tcp",
+                "-f", source.format, "-probesize", "262144", "-analyzeduration", "1000000",
+                "-ss", MediaClock.seconds(max(0, seconds + source.offset)), "-i", url.absoluteString,
+                "-map", "0:\(source.stream)", "-an", "-sn", "-dn",
+                "-vf", "scale=320:180:force_original_aspect_ratio=decrease", "-frames:v", "1",
+                "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"
+            ], timeout: .seconds(2), outputLimit: 512 * 1024)
+            try Task.checkCancellation()
+            return stopped ? nil : data
+        } catch { return nil }
     }
 
     public var preparationSpeed: Double? {
@@ -349,7 +412,7 @@ public final class PreparedMedia {
         }
         cache.onReadyRangesChanged = { [weak self] in self?.notifyReadyRangesChanged() }
     }
-    deinit { producer?.cancel(); nativeInput?.stop() }
+    deinit { producer?.cancel(); previewTask?.cancel(); nativeInput?.stop() }
     /// Replaces the planned height and rate with the observed output once a
     /// converted segment has been probed. Live and progressive jobs share this
     /// so they report the same output quality as the complete-file path.
@@ -361,6 +424,8 @@ public final class PreparedMedia {
     /// server alive until AVPlayer has received the replacement item.
     public func cancelProduction() { producer?.cancel(); cache?.cancelProduction() }
     public func stop() {
+        stopped = true
+        previewTask?.cancel(); previewSource = nil
         onFailure = nil
         onReadyRangesChanged = nil
         progressNotification?.cancel(); progressNotification = nil
@@ -636,6 +701,7 @@ public enum PreparationMode: Sendable {
 @MainActor
 final class PreparationUpstream {
     private var relays: [HTTPMediaRelay] = []
+    fileprivate var previewSource: TimelinePreviewSource?
 
     func localized(_ source: ResolvedSource) async throws -> ResolvedSource {
         let url = try await loopback(source.url, headers: source.headers, finite: !source.isLive)
@@ -951,6 +1017,17 @@ public struct MediaPreparer: Sendable {
                 catch { try Task.checkCancellation(); remuxTimeline = nil } // Unsupported indexes retain sequential remux.
             }
             bounded = bounded || remuxTimeline != nil
+            if bounded, let size = Int64(videoInput.format.size ?? ""), size > 0,
+               let format = videoInput.format.format_name,
+               ["mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"].contains(format) {
+                let start = Double(videoInput.format.start_time ?? "") ?? 0
+                let origin = remuxTimeline.map { Double($0.cuts[0].pts) * $0.videoTimeBase } ?? start
+                if start.isFinite, origin.isFinite, abs(origin - start) < 86_400 {
+                    let preview = TimelinePreviewSource(url: source.url, size: size, stream: plan.video.index,
+                        format: format == "matroska,webm" ? "matroska" : "mov", offset: origin - start)
+                    await MainActor.run { PreparationPrivacy.upstream?.previewSource = preview }
+                }
+            }
             if plan.stereoFallback != nil && remuxTimeline == nil { bounded = false }
             if mode == .progressiveHLS && (plan.losslessAudio || source.audioProcessing.isActive), remuxTimeline == nil {
                 throw AppFailure(.unsupportedOperation, "This source cannot prepare audio progressively. Enable Prepare the whole file before playback in Settings to use the compatibility backup.")

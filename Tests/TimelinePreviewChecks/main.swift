@@ -11,6 +11,19 @@ struct TimelinePreviewChecks {
     static func check(_ condition: Bool, _ message: String) throws {
         if !condition { throw NSError(domain: "TimelinePreviewChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     }
+    static func hasRequestedFrameMarker(_ data: Data?) -> Bool {
+        guard let data, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let sample = image.cropping(to: CGRect(x: 8, y: 8, width: 1, height: 1)) else { return false }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        return pixel.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return bytes[2] > 180 && bytes[0] < 80 && bytes[1] < 80
+        }
+    }
     static func wait(_ predicate: () -> Bool) async throws {
         let end = ContinuousClock.now + .seconds(5)
         while !predicate(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
@@ -92,11 +105,108 @@ struct TimelinePreviewChecks {
             try check(image.width <= 320 && image.height <= 180, "Prepared frame exceeded pixel bound")
             let later = await prepared.timelinePreview(at: 4)
             try check(later?.isEmpty == false && later != first, "Prepared preview ignored its requested offset")
-            try check(await prepared.timelinePreview(at: 18) == nil, "Preview generated an unprepared chunk")
-            try check(prepared.readyRanges == ranges, "Preview changed prepared ranges")
-            print("PASS single retained prepared segment thumbnail without cache production: \(filename)")
+            let producing = prepared.isProducing
+            var notifications = 0
+            prepared.onReadyRangesChanged = { notifications += 1 }
+            let distant = await prepared.timelinePreview(at: 18)
+            try check(hasRequestedFrameMarker(distant) && distant != first && distant != later,
+                      "Independent preview failed at an unprepared point")
+            try check(prepared.readyRanges == ranges && prepared.isProducing == producing && notifications == 0,
+                      "Preview changed cache ranges or production")
+            print("PASS retained and distant source previews without cache production: \(filename)")
             prepared.stop()
+            try check(await prepared.timelinePreview(at: 18) == nil, "Stopped item restarted preview work")
         }
+        let budget = TimelinePreviewReadBudget(size: 100 * 1024 * 1024)
+        let initial = budget.headers(method: "GET", requested: ["range": "bytes=8000000-"])
+        try check(initial?["range"] == "bytes=8000000-8524287", "Preview range was not clamped")
+        for _ in 0..<31 { _ = budget.headers(method: "GET", requested: [:]) }
+        try check(budget.remaining == 0 && budget.headers(method: "GET", requested: [:]) == nil,
+                  "Preview exceeded its cumulative byte budget")
+        let smallBudget = TimelinePreviewReadBudget(size: 10)
+        for _ in 0..<64 { _ = smallBudget.headers(method: "GET", requested: ["range": "bytes=0-0"]) }
+        try check(smallBudget.headers(method: "GET", requested: [:]) == nil, "Preview request count is unbounded")
+        try check(TimelinePreviewReadBudget(size: 10).headers(method: "HEAD", requested: [:]) == nil,
+                  "Preview allowed an upstream HEAD to become an unbounded GET")
+        try check(TimelinePreviewReadBudget(size: 10).headers(method: "GET", requested: ["range": "bytes=100-"]) == nil,
+                  "Invalid preview byte range was accepted")
+        let streamURL = URL(string: "http://127.0.0.1/fixture.mkv")!
+        func stream() -> HTTPRelayStream {
+            HTTPRelayStream(url: streamURL, method: "GET", headers: ["range": "bytes=0-9"],
+                credentials: nil, previewSize: 100, rewrite: { data, _ in data },
+                send: { _, done in done() }, finish: {})
+        }
+        let ignoredRange = stream()
+        try check(!ignoredRange.received(HTTPURLResponse(url: streamURL, statusCode: 200, httpVersion: nil,
+            headerFields: ["Content-Length": "100"])!), "Preview accepted a server that ignored Range")
+        ignoredRange.cancel()
+        let wrongRange = stream()
+        try check(!wrongRange.received(HTTPURLResponse(url: streamURL, statusCode: 206, httpVersion: nil,
+            headerFields: ["Content-Range": "bytes 1-10/100", "Content-Length": "10"])!), "Preview accepted a mismatched byte range")
+        wrongRange.cancel()
+        var overflowResponse = Data()
+        let overflow = HTTPRelayStream(url: streamURL, method: "GET", headers: ["range": "bytes=0-9"],
+            credentials: nil, previewSize: 100, rewrite: { data, _ in data },
+            send: { data, done in overflowResponse.append(data); done() }, finish: {})
+        try check(overflow.received(HTTPURLResponse(url: streamURL, statusCode: 206, httpVersion: nil,
+            headerFields: ["Content-Range": "bytes 0-9/100"])!), "Exact chunked preview range was rejected")
+        overflow.received(Data(repeating: 1, count: 11))
+        try check(String(decoding: overflowResponse, as: UTF8.self).hasPrefix("HTTP/1.1 502"),
+                  "Preview accepted a response body exceeding its reserved range")
+        overflow.cancel()
+        print("PASS preview byte/request budgets, exact distant range clamp and range response validation")
+
+        let remoteURL = URL(string: CommandLine.arguments[2])!
+        func control(_ action: String) async throws -> Int {
+            let url = remoteURL.deletingLastPathComponent().appendingPathComponent("control/" + action)
+            let (data, _) = try await URLSession.shared.data(from: url)
+            return Int(String(decoding: data, as: UTF8.self)) ?? 0
+        }
+        func waitForRead() async throws {
+            let deadline = ContinuousClock.now + .seconds(1)
+            while try await control("pending") == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try check(try await control("pending") > 0, "Preview never reached the delayed source")
+        }
+        let remote = try await MediaPreparer(preferences: PreparationPreferences(remuxCache: true)).prepare(
+            ResolvedSource(url: remoteURL, needsPreparation: true))
+        defer { remote.stop() }
+        let remoteRanges = remote.readyRanges
+        let remoteFrame = await remote.timelinePreview(at: 18)
+        try check(hasRequestedFrameMarker(remoteFrame), "Distant HTTP source preview missed the requested frame")
+        try check(remote.readyRanges == remoteRanges && !remote.isProducing, "HTTP preview produced a cache chunk")
+        _ = try await control("block")
+        let cancelled = Task { await remote.timelinePreview(at: 18) }
+        try await waitForRead()
+        let cancellationStart = ContinuousClock.now
+        cancelled.cancel()
+        try check(await cancelled.value == nil, "Cancelled preview returned a frame")
+        try check(cancellationStart.duration(to: .now) < .seconds(1), "Preview cancellation waited for its helper timeout")
+        _ = try await control("resume")
+        _ = try await control("block")
+        let stopped = Task { await remote.timelinePreview(at: 18) }
+        try await waitForRead()
+        let replacement = Task { await remote.timelinePreview(at: 19) }
+        await Task.yield()
+        let newest = Task { await remote.timelinePreview(at: 20) }
+        await Task.yield()
+        let stopStart = ContinuousClock.now
+        remote.stop()
+        await remote.waitForProducer()
+        let stoppedFrame = await stopped.value
+        let replacementFrame = await replacement.value
+        let newestFrame = await newest.value
+        try check(stoppedFrame == nil && replacementFrame == nil && newestFrame == nil,
+                  "Stop accepted a superseded or in-flight preview")
+        try check(stopStart.duration(to: .now) < .seconds(1), "Superseded previews stalled stop cleanup")
+        let readsAfterStop = try await control("pending")
+        try await Task.sleep(for: .milliseconds(30))
+        try check(try await control("pending") == readsAfterStop, "A superseded preview started work after stop")
+        _ = try await control("resume")
+        try check(await remote.timelinePreview(at: 18) == nil, "Stop allowed a new HTTP preview")
+        print("PASS distant HTTP preview, caller cancellation and stop without cache production")
+
         let sequentialSource = ResolvedSource(url: fixture.deletingLastPathComponent().appendingPathComponent("fixture.mkv"), needsPreparation: true)
         let sequential = try await MediaPreparer(preferences: PreparationPreferences(retainAll: true)).prepare(sequentialSource)
         defer { sequential.stop() }

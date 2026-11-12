@@ -148,6 +148,28 @@ struct RelayRoutes {
     }
 }
 
+/// A thumbnail may probe headers and seek, but never stream an unbounded input.
+@MainActor
+final class TimelinePreviewReadBudget {
+    let size: Int64
+    private(set) var remaining = Int64(16 * 1024 * 1024)
+    private(set) var requests = 0
+    init(size: Int64) { self.size = size }
+    func headers(method: String, requested: [String: String]) -> [String: String]? {
+        guard size > 0, requests < 64, method == "GET" else { return nil }
+        requests += 1
+        guard remaining > 0 else { return nil }
+        let span: (Int64, Int64)
+        if let range = requested["range"] {
+            guard let parsed = MediaHTTPServer.byteRange(range, size: size) else { return nil }
+            span = parsed
+        } else { span = (0, size - 1) }
+        let count = min(span.1 - span.0 + 1, remaining, 512 * 1024)
+        remaining -= count
+        return ["range": "bytes=\(span.0)-\(span.0 + count - 1)"]
+    }
+}
+
 /// A session-scoped relay: only the source and resources discovered in its HLS
 /// playlists have routes. It never accepts a client-supplied upstream URL.
 @MainActor
@@ -160,6 +182,7 @@ public final class HTTPMediaRelay {
     private var readAheadBytes = 256 * 1024
     private var originKinds: Set<RelayAddress.Kind> = []
     private var preparationCache: PreparationInputCache?
+    private var previewBudget: TimelinePreviewReadBudget?
     private var server: MediaHTTPServer?
     private var routes = RelayRoutes()
     private var streams: [UUID: HTTPRelayStream] = [:]
@@ -204,13 +227,29 @@ public final class HTTPMediaRelay {
                 relay.readAheadBytes = 256 * 1024
             }
         }
+        try await relay.listen(host: host)
+        return relay
+    }
+
+    /// The input is already localized; metadata reads share its transfer limit
+    /// without adding speculative compressed-input blocks to the playback cache.
+    static func timelinePreview(source: URL, size: Int64) async throws -> HTTPMediaRelay {
+        guard source.scheme == "http", source.host == "127.0.0.1", size > 0 else { throw PreparationFailure.unsupported }
+        let relay = HTTPMediaRelay(source: source, credentials: nil)
+        relay.originKinds = [.loopback]
+        relay.previewBudget = TimelinePreviewReadBudget(size: size)
+        try await relay.listen(host: "127.0.0.1")
+        return relay
+    }
+
+    private func listen(host: String?) async throws {
+        let relay = self
         let server = try await MediaHTTPServer.start(file: source, host: host, hls: source.pathExtension.lowercased() == "m3u8", relay: relay)
         relay.server = server; relay.url = server.url
         if let url = server.url {
             relay.routes.setEntry(path: url.path, source: source,
                                   prefix: url.deletingLastPathComponent().path + "/")
         }
-        return relay
     }
 
     public func stop() {
@@ -225,10 +264,15 @@ public final class HTTPMediaRelay {
                send: @escaping (Data, @escaping @MainActor @Sendable () -> Void) -> Void,
                finish: @escaping () -> Void) -> HTTPRelayStream? {
         guard server != nil, let upstream = routes.upstream(path) else { return nil }
+        let inputHeaders: [String: String]
+        if let previewBudget {
+            guard let bounded = previewBudget.headers(method: method, requested: headers) else { return nil }
+            inputHeaders = bounded
+        } else { inputHeaders = headers }
         let id = UUID()
-        let stream = HTTPRelayStream(url: upstream, method: method, headers: headers,
+        let stream = HTTPRelayStream(url: upstream, method: method, headers: inputHeaders,
             credentials: credentials, origin: source, sourceHeaders: sourceHeaders, readAheadBytes: readAheadBytes,
-            originKinds: originKinds,
+            originKinds: originKinds, previewSize: previewBudget?.size,
             preparationCache: upstream == source ? preparationCache : nil, rewrite: { [weak self] data, base in
                 guard let self else { throw CancellationError() }
                 return try self.rewrite(data, base: base, routePath: path)
@@ -324,6 +368,8 @@ final class HTTPRelayStream {
     private let method: String
     private let readAheadBytes: Int
     private let preparationCache: PreparationInputCache?
+    private let previewSize: Int64?
+    private var previewRemaining: Int64?
     private let requestedHeaders: [String: String]
     private let upstreamURL: URL
     private var cachedTransfer: Task<Void, Never>?
@@ -342,15 +388,20 @@ final class HTTPRelayStream {
 
     init(url: URL, method: String, headers: [String: String], credentials: HTTPLoginCredentials?,
          origin: URL? = nil, sourceHeaders: [String: String] = [:], readAheadBytes: Int = 256 * 1024,
-         originKinds: Set<RelayAddress.Kind>? = nil, preparationCache: PreparationInputCache? = nil, rewrite: @escaping (Data, URL) throws -> Data,
+         originKinds: Set<RelayAddress.Kind>? = nil, previewSize: Int64? = nil, preparationCache: PreparationInputCache? = nil, rewrite: @escaping (Data, URL) throws -> Data,
          send: @escaping (Data, @escaping @MainActor @Sendable () -> Void) -> Void, finish: @escaping () -> Void) {
         self.method = method; self.rewrite = rewrite; self.send = send; self.finish = finish
         self.readAheadBytes = min(8 * 1024 * 1024, max(256 * 1024, readAheadBytes))
         self.preparationCache = preparationCache; self.requestedHeaders = headers; self.upstreamURL = url
+        self.previewSize = previewSize
+        if let previewSize, let range = headers["range"], let span = MediaHTTPServer.byteRange(range, size: previewSize) {
+            previewRemaining = span.1 - span.0 + 1
+        }
         var request = URLRequest(url: url)
         // HLS HEAD needs rewritten length, so obtain its manifest with GET.
         let knownPlaylist = url.pathExtension.lowercased() == "m3u8"
         request.httpMethod = "GET"
+        if previewSize != nil { request.setValue("1", forHTTPHeaderField: PreparationInputCache.metadataHeader) }
         for (name, value) in sourceHeaders { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if !knownPlaylist, method == "GET" {
@@ -418,12 +469,21 @@ final class HTTPRelayStream {
 
     func received(_ response: HTTPURLResponse) -> Bool {
         httpStatusCode = response.statusCode
+        if let previewSize, method == "GET" {
+            let expected = requestedHeaders["range"].map { "\($0.dropFirst(6))/\(previewSize)" }
+            guard response.statusCode == 206,
+                  response.value(forHTTPHeaderField: "Content-Range") == expected.map({ "bytes " + $0 }),
+                  response.expectedContentLength == -1 || response.expectedContentLength == previewRemaining else {
+                reject("502 Bad Gateway"); return false
+            }
+        }
         guard [200, 206, 416].contains(response.statusCode) else {
             reject(response.statusCode == 404 ? "404 Not Found" : "502 Bad Gateway"); return false
         }
         self.response = response
         playlist = response.url?.pathExtension.lowercased() == "m3u8"
             || (response.mimeType?.lowercased().contains("mpegurl") ?? false)
+        if previewSize != nil, playlist { reject("502 Bad Gateway"); return false }
         if !playlist, let encoding = response.value(forHTTPHeaderField: "Content-Encoding"), encoding.lowercased() != "identity" {
             reject("502 Bad Gateway"); return false
         }
@@ -435,7 +495,11 @@ final class HTTPRelayStream {
     func received(_ data: Data) {
         guard !ended, let response else { return }
         receivedBytes += Int64(data.count)
-        if !sentHeaders && PlaylistText.startsAsPlaylist(data) { playlist = true }
+        if let remaining = previewRemaining {
+            guard data.count <= remaining else { reject("502 Bad Gateway"); return }
+            previewRemaining = remaining - Int64(data.count)
+        }
+        if previewSize == nil, !sentHeaders && PlaylistText.startsAsPlaylist(data) { playlist = true }
         if playlist {
             guard manifest.count + data.count <= 1_048_576 else { reject("502 Bad Gateway"); return }
             manifest.append(data)
