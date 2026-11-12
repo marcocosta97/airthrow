@@ -5,10 +5,15 @@ import AirThrowCore
 
 @MainActor
 private final class SyntheticCredentials: MediaHistoryCredentials {
-    private var sources: [String: URL] = [:]
+    var sources: [String: URL] = [:]
+    var failSaveAt: Int?
     var reads = 0
     var saves = 0
-    func save(_ source: URL, reference: String) throws { sources[reference] = source; saves += 1 }
+    func save(_ source: URL, reference: String) throws {
+        saves += 1
+        if saves == failSaveAt { throw MediaHistoryCredentialFailure.unavailable }
+        sources[reference] = source
+    }
     func source(reference: String) throws -> URL {
         reads += 1
         guard let source = sources[reference] else { throw MediaHistoryCredentialFailure.unavailable }
@@ -111,5 +116,93 @@ struct VideoPlaylistChecks {
         precondition(!reloadedHistory.entries.contains { $0.id == historyID })
         precondition(reloadedSafe.playlists[0].entries[0].historyID == historyID)
         print("PASS no URL/secret playlist persistence, retained sources survive history churn/restart, explicit source removal")
+        try preservationAndRollbackChecks()
+
     }
+    @MainActor private static func preservationAndRollbackChecks() throws {
+        let suite = "airthrow.playlist-preservation." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let credentials = SyntheticCredentials()
+        let original = MediaHistoryStore(defaults: defaults, credentials: credentials)
+        let protected = URL(string: "https://fixture.invalid/old.mp4?username=fixture&password=synthetic")!
+        let oldID = original.record(protected, title: "Saved older video", kind: .video, retainForPlaylist: true)!
+        let playlists = VideoPlaylistStore(defaults: defaults)
+        _ = try playlists.create(name: "Saved", entries: [.init(historyID: oldID, title: "Saved older video")])
+        original.retainPlaylistEntries(playlists.historyIDs)
+        for i in 0..<100 {
+            original.record(URL(string: "https://fixture.invalid/recent-\(i).mp4")!, title: "Recent \(i)", kind: .video)
+        }
+        precondition(original.entries.count == 101)
+        let validPlaylistData = defaults.data(forKey: "videoPlaylists.v1")!
+        let originalSecrets = credentials.sources
+        for unreadable in [Data("{\"version\":99,\"playlists\":[]}".utf8), Data("broken".utf8), Data(repeating: 0, count: 1_048_577)] {
+            defaults.set(unreadable, forKey: "videoPlaylists.v1")
+            let beforeUnreadableHistoryData = defaults.data(forKey: "mediaHistory.v1")!
+            let unreadablePlaylists = VideoPlaylistStore(defaults: defaults)
+            let preserved = MediaHistoryStore(defaults: defaults, credentials: credentials, retainedEntryIDs: unreadablePlaylists.retainedHistoryIDs)
+            preserved.retainPlaylistEntries(unreadablePlaylists.retainedHistoryIDs)
+            precondition(preserved.entries == original.entries && preserved.isReadOnly)
+            for i in 0..<110 { precondition(preserved.record(URL(string: "https://fixture.invalid/new-\(i).mp4")!, title: "New", kind: .video) == nil) }
+            preserved.markOpened(oldID); preserved.togglePin(oldID); preserved.rename(oldID, title: "Changed")
+            preserved.remove(oldID); preserved.clear(); preserved.clearIncludingPinned()
+            precondition(!preserved.updatePlayback(oldID, position: 50, duration: 100))
+            precondition(defaults.data(forKey: "mediaHistory.v1") == beforeUnreadableHistoryData)
+            precondition(credentials.sources == originalSecrets && defaults.data(forKey: "videoPlaylists.v1") == unreadable)
+            defaults.set(validPlaylistData, forKey: "videoPlaylists.v1")
+            let restoredPlaylists = VideoPlaylistStore(defaults: defaults)
+            let restored = MediaHistoryStore(defaults: defaults, credentials: credentials, retainedEntryIDs: restoredPlaylists.retainedHistoryIDs)
+            precondition(restored.entries.count == 101)
+            let source = try restored.source(for: restored.entries.first { $0.id == oldID }!)
+            precondition(source == protected && credentials.sources == originalSecrets)
+        }
+        // Recovery mode still removes old plaintext credentials from history preferences.
+        let legacy = MediaHistoryEntry(id: UUID(), url: protected, title: "Legacy", kind: .video, openedAt: Date())
+        defaults.set(try JSONEncoder().encode(original.entries + [legacy]), forKey: "mediaHistory.v1")
+        let sanitized = MediaHistoryStore(defaults: defaults, credentials: credentials, retainedEntryIDs: nil)
+        precondition(sanitized.entries == original.entries)
+        let payload = String(decoding: defaults.data(forKey: "mediaHistory.v1")!, as: UTF8.self)
+        precondition(!payload.contains("password") && !payload.contains("synthetic") && credentials.sources == originalSecrets)
+        let oversizedHistory = (0..<1_101).map { MediaHistoryEntry(id: UUID(), url: URL(string: "https://fixture.invalid/bounded-\($0).mp4")!, title: "Bounded", kind: .video, openedAt: Date()) }
+        let oversizedHistoryData = try JSONEncoder().encode(oversizedHistory)
+        defaults.set(oversizedHistoryData, forKey: "mediaHistory.v1")
+        let boundedRecovery = MediaHistoryStore(defaults: defaults, credentials: credentials, retainedEntryIDs: nil)
+        precondition(boundedRecovery.entries.count == 1_100 && defaults.data(forKey: "mediaHistory.v1") == oversizedHistoryData)
+        defaults.set(Data("{\"version\":99,\"playlists\":[]}".utf8), forKey: "videoPlaylists.v1")
+        defaults.set(try JSONEncoder().encode(oversizedHistory + [legacy]), forKey: "mediaHistory.v1")
+        let futurePlaylists = VideoPlaylistStore(defaults: defaults)
+        precondition(futurePlaylists.isReadOnly)
+        for _ in 0..<2 {
+            let sanitizedRecovery = MediaHistoryStore(defaults: defaults, credentials: credentials, retainedEntryIDs: futurePlaylists.retainedHistoryIDs)
+            precondition(sanitizedRecovery.entries.count == 1_100)
+            let persisted = defaults.data(forKey: "mediaHistory.v1")!
+            let persistedEntries = try JSONDecoder().decode([MediaHistoryEntry].self, from: persisted)
+            precondition(persistedEntries.count == 1_101 && Set(persistedEntries.map(\.id)) == Set(oversizedHistory.map(\.id)))
+            precondition(!String(decoding: persisted, as: UTF8.self).contains("password") && credentials.sources == originalSecrets)
+        }
+        print("PASS unreadable playlists preserve >100 history sources/secrets through record/prune attempts and valid restore; legacy secrets still rejected")
+
+        defaults.removeObject(forKey: "mediaHistory.v1")
+        let batchCredentials = SyntheticCredentials()
+        let batch = MediaHistoryStore(defaults: defaults, credentials: batchCredentials)
+        let oldSources = (0..<100).map { URL(string: "https://fixture.invalid/old-\($0).mp4?username=fixture&password=synthetic")! }
+        for source in oldSources { batch.record(source, title: "Original", kind: .video) }
+        let before = batch.entries
+        let beforeData = defaults.data(forKey: "mediaHistory.v1")
+        let beforeSecrets = batchCredentials.sources
+        batchCredentials.failSaveAt = batchCredentials.saves + 3
+        do {
+            _ = try batch.recordPlaylistVideos([(oldSources[0], "Changed"), (protected, "New"),
+                (URL(string: "https://fixture.invalid/failing.mp4?username=fixture&password=synthetic")!, "Failure")])
+            preconditionFailure("Partial batch was accepted")
+        } catch {}
+        precondition(batch.entries == before && defaults.data(forKey: "mediaHistory.v1") == beforeData)
+        precondition(batchCredentials.sources == beforeSecrets)
+        batchCredentials.failSaveAt = nil
+        for i in 0..<100 { batch.record(URL(string: "https://fixture.invalid/churn-\(i).mp4")!, title: "New", kind: .video) }
+        precondition(batch.entries.count == 100 && Set(batch.entries.map(\.id)).isDisjoint(with: before.map(\.id)))
+        precondition(batchCredentials.sources.isEmpty)
+        print("PASS mid-batch credential failure restores dates/order/persistence/retention and removes only new credentials")
+    }
+
 }

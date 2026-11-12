@@ -4,6 +4,23 @@ import AVFoundation
 import AirThrowCore
 #endif
 
+@MainActor
+private final class FakeCredentials: MediaHistoryCredentials {
+    var sources: [String: URL] = [:]
+    var saves = 0
+    var failSaveAt: Int?
+    func save(_ source: URL, reference: String) throws {
+        saves += 1
+        if saves == failSaveAt { throw MediaHistoryCredentialFailure.unavailable }
+        sources[reference] = source
+    }
+    func source(reference: String) throws -> URL {
+        guard let source = sources[reference] else { throw MediaHistoryCredentialFailure.unavailable }
+        return source
+    }
+    func remove(reference: String) throws { sources[reference] = nil }
+}
+
 @main
 struct VideoPlaylistControllerChecks {
     @MainActor static func main() async throws {
@@ -71,5 +88,68 @@ struct VideoPlaylistControllerChecks {
         try controller.deleteVideoPlaylist(first)
         precondition(!controller.videoPlaylists.contains { $0.id == first })
         print("PASS missing references skip safely, all-missing/empty loads preserve the session, entries and playlists delete")
+        try rejectionIntegrityChecks(defaults: defaults)
+
     }
+    @MainActor private static func rejectionIntegrityChecks(defaults: UserDefaults) throws {
+        let credentials = FakeCredentials()
+        let history = MediaHistoryStore(defaults: defaults, credentials: credentials)
+        for i in 0..<100 {
+            history.record(URL(string: "https://fixture.invalid/recent-\(i).mp4?username=fixture&password=synthetic")!, title: "Recent \(i)", kind: .video)
+        }
+        let playlists = VideoPlaylistStore(defaults: nil)
+        let empty = try playlists.create(name: "Empty")
+        let full = try playlists.create(name: "Full", entries: (0..<100).map { .init(historyID: UUID(), title: "Saved \($0)") })
+        let controller = PlaybackController(showReceiverWaitingScreen: false, resolveSource: { _ in
+            try await Task.sleep(for: .seconds(60)); throw CancellationError()
+        }, historyStore: history, videoPlaylistStore: playlists, playbackDefaults: defaults,
+           xtreamCatalogDefaults: defaults, integratesWithSystemPlayback: false)
+        defer { controller.shutdown() }
+        for i in 0..<100 { try controller.enqueue("https://fixture.invalid/queued-\(i).mp4?username=fixture&password=synthetic") }
+        precondition(controller.snapshot.queue?.items.count == 100)
+        let before = history.entries
+        let beforeData = defaults.data(forKey: "mediaHistory.v1")
+        let beforeSecrets = credentials.sources
+        let beforePlaylists = playlists.playlists
+        func rejected(_ action: () throws -> Void) {
+            do { try action(); preconditionFailure("Invalid mutation was accepted") } catch {}
+            precondition(history.entries == before && defaults.data(forKey: "mediaHistory.v1") == beforeData)
+            precondition(credentials.sources == beforeSecrets && playlists.playlists == beforePlaylists)
+        }
+        let saves = credentials.saves
+        rejected { _ = try controller.createVideoPlaylist(name: String(repeating: "n", count: 101), savingQueue: true) }
+        rejected { try controller.appendQueue(toVideoPlaylist: full) }
+        rejected { try controller.appendQueue(toVideoPlaylist: UUID()) }
+        rejected { try controller.addVideo("https://fixture.invalid/new.mp4?username=fixture&password=synthetic", to: full) }
+        rejected { try controller.addVideo("https://fixture.invalid/new.mp4?username=fixture&password=synthetic", to: UUID()) }
+        precondition(credentials.saves == saves)
+        credentials.failSaveAt = saves + 2
+        rejected { try controller.appendQueue(toVideoPlaylist: empty) }
+        credentials.failSaveAt = nil
+        controller.stop()
+        print("PASS rejected name/destination/quota and intermediate credential failure preserve 100 recent entries, dates and secure backing")
+
+        let readonlySuite = "airthrow.playlist-readonly-controller." + UUID().uuidString
+        let readonlyDefaults = UserDefaults(suiteName: readonlySuite)!
+        defer { readonlyDefaults.removePersistentDomain(forName: readonlySuite) }
+        readonlyDefaults.set(Data("broken".utf8), forKey: "videoPlaylists.v1")
+        let readonly = PlaybackController(showReceiverWaitingScreen: false, resolveSource: { _ in
+            try await Task.sleep(for: .seconds(60)); throw CancellationError()
+        }, historyStore: history, videoPlaylistStore: VideoPlaylistStore(defaults: readonlyDefaults),
+           playbackDefaults: readonlyDefaults, xtreamCatalogDefaults: readonlyDefaults, integratesWithSystemPlayback: false)
+        defer { readonly.shutdown() }
+        try readonly.enqueue("https://fixture.invalid/readonly.mp4")
+        for action: () throws -> Void in [
+            { _ = try readonly.createVideoPlaylist(name: "Saved", savingQueue: true) },
+            { try readonly.appendQueue(toVideoPlaylist: UUID()) },
+            { try readonly.addVideo("https://fixture.invalid/new.mp4", to: UUID()) }
+        ] { rejected(action) }
+        for action in [{ readonly.clearHistory() }, { readonly.removeHistoryEntry(before[0].id) }, { readonly.toggleHistoryPin(before[0].id) }] {
+            readonly.clearNotice(); action()
+            precondition(readonly.notice?.contains("read-only") == true && history.entries == before)
+        }
+        precondition(credentials.sources == beforeSecrets && defaults.data(forKey: "mediaHistory.v1") == beforeData)
+        print("PASS read-only playlist rejection preserves history/backing and blocked Clear/Remove/Pin report recovery mode")
+    }
+
 }

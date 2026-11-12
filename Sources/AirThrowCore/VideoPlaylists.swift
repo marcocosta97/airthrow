@@ -28,6 +28,7 @@ public final class VideoPlaylistStore {
     private let defaults: UserDefaults?
     public private(set) var playlists: [VideoPlaylist] = []
     public var historyIDs: Set<UUID> { Set(playlists.flatMap { $0.entries.map(\.historyID) }) }
+    public var retainedHistoryIDs: Set<UUID>? { isReadOnly ? nil : historyIDs }
     public private(set) var isReadOnly = false
 
     public init(defaults: UserDefaults? = .standard) {
@@ -42,6 +43,16 @@ public final class VideoPlaylistStore {
             playlists = legacy
         } else { isReadOnly = true; return }
         if !Self.valid(playlists) { playlists = []; isReadOnly = true }
+    }
+
+    public func validateCreate(name: String, entries: [VideoPlaylist.Entry]) throws {
+        _ = try encoded(playlists + [VideoPlaylist(name: try Self.name(name), entries: entries)])
+    }
+    public func validateAppend(_ entries: [VideoPlaylist.Entry], to id: UUID) throws {
+        var next = playlists
+        guard let index = next.firstIndex(where: { $0.id == id }) else { throw Self.missing }
+        next[index].entries.append(contentsOf: entries)
+        _ = try encoded(next)
     }
 
     @discardableResult
@@ -81,14 +92,18 @@ public final class VideoPlaylistStore {
         try update(&next[index]); try save(next)
     }
     private func save(_ next: [VideoPlaylist]) throws {
+        let data = try encoded(next)
+        defaults?.set(data, forKey: Self.key)
+        playlists = next
+    }
+    private func encoded(_ next: [VideoPlaylist]) throws -> Data {
         guard !isReadOnly else { throw AppFailure(.invalidRequest, "Saved playlists could not be read. Your saved data has been preserved.") }
         guard Self.valid(next) else {
             throw AppFailure(.invalidRequest, "Use up to 50 playlists, 100 videos per playlist and 1,000 videos in total.")
         }
         let data = try JSONEncoder().encode(Document(version: 1, playlists: next))
         guard data.count <= 1_048_576 else { throw Self.missing }
-        defaults?.set(data, forKey: Self.key)
-        playlists = next
+        return data
     }
     private static var missing: AppFailure { AppFailure(.invalidRequest, "This playlist or video is no longer available.") }
     private static func name(_ text: String) throws -> String {
