@@ -72,7 +72,7 @@ def main():
          '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '8',
          '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
          '-g', '50', '-c:a', 'aac', '-ac', '2', out/'input.mkv'], timeout=60)
-    run([ffmpeg, '-v', 'error', '-i', out/'input.mkv', '-c:v', 'copy', '-c:a', 'flac', out/'flac.mkv'], timeout=30)
+    run([ffmpeg, '-v', 'error', '-i', out/'input.mkv', '-c:v', 'copy', '-c:a', 'flac', '-sample_fmt:a', 's32', '-bits_per_raw_sample:a', '24', out/'flac.mkv'], timeout=30)
     run([ffmpeg, '-v', 'error', '-i', out/'input.mkv', '-c:v', 'hevc_videotoolbox',
          '-allow_sw', '0', '-pix_fmt', 'yuv420p', '-b:v', '2M', '-c:a', 'copy', out/'hevc-input.mkv'],timeout=30)
     for name, size, rate, extra in [('non-wide','640x480',25,[]),
@@ -103,7 +103,9 @@ def main():
         assert packets(out/'input.mkv', 'v:0') == packets(out/(name+'.mp4'), 'v:0')
     assert jobs['remux'][jobs['remux'].index('-c:a')+1]=='copy'
     assert packets(out/'input.mkv', 'a:0') == packets(out/'remux.mp4', 'a:0')
-    assert jobs['audio'][jobs['audio'].index('-c:a')+1]=='aac'
+    assert jobs['audio'][jobs['audio'].index('-c:a:0')+1]=='copy'
+    assert jobs['audio'][jobs['audio'].index('-c:a:1')+1]=='aac'
+    assert packets(out/'flac.mkv', 'a:0') == packets(out/'audio.mp4', 'a:0')
     hardware = {}
     for name in ['h264', 'hevc', 'cleanup']:
         a = jobs[name]

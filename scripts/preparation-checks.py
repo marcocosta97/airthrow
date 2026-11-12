@@ -73,7 +73,7 @@ if not reuse:
            '-t', '2', '-c:v', 'mpeg2video', '-c:a', 'mp2', '-f', 'mpeg', OUT / 'synthetic.mpg')
     ffmpeg('-i', OUT / 'combined.mp4', '-map', '0:v:0', '-c', 'copy', OUT / 'video.mp4')
     ffmpeg('-i', OUT / 'combined.mp4', '-map', '0:a:0', '-c', 'copy', OUT / 'audio.m4a')
-    ffmpeg('-i', OUT / 'combined.mp4', '-c:v', 'copy', '-c:a', 'flac', OUT / 'flac.mkv')
+    ffmpeg('-i', OUT / 'combined.mp4', '-c:v', 'copy', '-c:a', 'flac', '-sample_fmt:a', 's32', '-bits_per_raw_sample:a', '24', OUT / 'flac.mkv')
     ffmpeg('-i', OUT / 'combined.mp4', '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000',
            '-t', '2', '-map', '0:v', '-map', '0:a', '-map', '1:a',
            '-c:v', 'copy', '-c:a:0', 'pcm_s16le', '-c:a:1', 'aac', '-ac:a:1', '2', OUT / 'multitrack.mkv')
@@ -102,7 +102,7 @@ if not reuse:
            '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', '-movflags', '+faststart', OUT / 'long.mp4')
     ffmpeg('-i', OUT / 'long.mp4', '-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', '40',
            '-deadline', 'realtime', '-cpu-used', '8', '-c:a', 'libopus', OUT / 'long-vp9.mkv')
-    ffmpeg('-i', OUT / 'long.mp4', '-c:v', 'copy', '-c:a', 'flac', OUT / 'long-flac.mkv')
+    ffmpeg('-i', OUT / 'long.mp4', '-c:v', 'copy', '-c:a', 'flac', '-sample_fmt:a', 's32', '-bits_per_raw_sample:a', '24', OUT / 'long-flac.mkv')
     # Production runs at twice real time, making readiness-before-completion measurable.
     slow = OUT / 'paced-ffmpeg'
     slow.write_text('#!/usr/bin/python3\nimport os, sys\na = sys.argv[1:]\ni = a.index("-i")\na[i:i] = ["-readrate", "2"]\nos.execv(' + repr(FFMPEG) + ', [' + repr(FFMPEG) + '] + a)\n')
@@ -438,10 +438,10 @@ try:
             assert packets(OUT / name) == expected, f'{name}: compressed media changed'
         assert packets(OUT / 'hevc-remuxed.mp4') == packets(OUT / 'hevc-sdr.mkv'), \
             'HEVC remux changed compressed packets'
-        # Audio conversion must preserve the H.264 packets and only re-encode audio.
+        # Original FLAC and H.264 packets remain copied; AAC is an independent fallback.
         audio_converted = packets(OUT / 'audio-converted.mp4')
         assert audio_converted[0] == expected[0], 'audio conversion changed the video packets'
-        assert audio_converted[1] != expected[1], 'audio conversion did not re-encode the audio'
+        assert audio_converted[1] == packets(OUT / 'flac.mkv')[1], 'original compressed FLAC packets changed'
         print('PASS identical compressed video/audio packet hashes after remux and join')
 
         # Validate the actual converted output profile, not just the reported path.
@@ -461,7 +461,7 @@ try:
         assert audio[0]['codec_name'] == 'aac' and int(audio[0].get('sample_rate', 0)) <= 48000 \
             and int(audio[0].get('channels', 0)) <= 2, 'converted audio is not AAC LC mono/stereo <= 48 kHz'
         audio_only = [s for s in streams(OUT / 'audio-converted.mp4') if s['codec_type'] == 'audio']
-        assert audio_only and audio_only[0]['codec_name'] == 'aac', 'audio-only conversion did not produce AAC'
+        assert [stream['codec_name'] for stream in audio_only] == ['flac', 'aac'], 'original FLAC or AAC fallback missing'
         uhd_video = [s for s in streams(OUT / 'uhd-converted.mp4') if s['codec_type'] == 'video']
         assert uhd_video and int(uhd_video[0]['width']) == 3840 and int(uhd_video[0]['height']) == 2160, \
             '4K input was not retained by remux'

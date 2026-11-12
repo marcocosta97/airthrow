@@ -161,6 +161,10 @@ jobs:
         if: matrix.group == 'preparation'
         run: python3 scripts/progressive-audio-checks.py
 
+      - name: Original FLAC packet preservation
+        if: matrix.group == 'preparation'
+        run: python3 scripts/direct-flac-checks.py
+
       - name: Timeline previews and cancellation
         if: matrix.group == 'controller'
         run: python3 scripts/timeline-preview-checks.py

@@ -191,13 +191,15 @@ struct ProgressiveChecks {
                   "Unsupported format conversion waited for a complete file")
         encoded.stop()
         await encoded.waitForProducer()
-        let audioConverted = try await preparer.prepare(ResolvedSource(url: URL(string: base + "/long-flac.mkv")!,
-            needsPreparation: true))
-        try check(audioConverted.isProducing && audioConverted.url.pathExtension == "m3u8"
-                  && audioConverted.playbackPath == .audioConversion,
-                  "Audio conversion waited for a complete file")
-        audioConverted.stop()
-        await audioConverted.waitForProducer()
+        do {
+            let flac = try await preparer.prepare(ResolvedSource(url: URL(string: base + "/long-flac.mkv")!,
+                needsPreparation: true))
+            flac.stop()
+            await flac.waitForProducer()
+            try check(false, "Unbounded progressive FLAC silently replaced its original packets")
+        } catch let failure as AppFailure {
+            try check(failure.message.contains("compatibility backup"), "Unbounded FLAC did not request explicit backup")
+        }
         let copiedHEVC = try await preparer.prepare(ResolvedSource(url: URL(string: base + "/hevc-sdr.mkv")!,
             needsPreparation: true))
         let (hevcPlaylist, _) = try await fetch(copiedHEVC.url)

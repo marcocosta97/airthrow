@@ -501,16 +501,16 @@ struct PreparationChecks {
         }
         print("PASS multi-track input selects a compatible audio stream")
 
-        // Audio-only conversion copies H.264 and encodes FLAC to AAC. The path
+        // Original FLAC and H.264 stay copied beside an independent AAC fallback. The path
         // must be published before processing and the video track preserved.
         let flacRecorder = PlanRecorder()
         let audioConverted = try await preparer.prepare(
             ResolvedSource(url: URL(string: base + "/flac.mkv")!),
             mode: .completeFile, onPlan: { await flacRecorder.record($0) })
-        try check(audioConverted.playbackPath == .audioConversion,
-                  "FLAC audio was not reported as audio conversion")
-        try check(await flacRecorder.paths() == [.audioConversion],
-                  "onPlan did not publish the audio-conversion path before processing")
+        try check(audioConverted.playbackPath == .remux,
+                  "Original FLAC was not reported as remux")
+        try check(await flacRecorder.paths() == [.remux],
+                  "onPlan did not publish the primary FLAC copy path before processing")
         let (audioConvertedData, _) = try await fetch(audioConverted.url)
         try audioConvertedData.write(to: directory.appendingPathComponent("audio-converted.mp4"))
         audioConverted.stop()

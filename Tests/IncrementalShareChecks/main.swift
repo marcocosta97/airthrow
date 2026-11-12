@@ -49,7 +49,7 @@ import AVFoundation
                   "A media response tail uses one block fetch, not a request per 64 KiB")
         await unvalidated.release(scope: tailScope)
         await unvalidated.release(scope: firstScope); await unvalidated.release(scope: nextScope); await unvalidated.stop()
-        let cases = CommandLine.arguments.contains("--surround-only") ? ["hevc-eac3", "hevc-legacy", "hevc4k-eac3"] : CommandLine.arguments.contains("--avc-only") ? ["avc-mixed"] : CommandLine.arguments.contains("--hevc-only") ? ["hevc-cra", "hevc-cra10", "hevc-legacy"]
+        let cases = CommandLine.arguments.contains("--flac-only") ? ["flac"] : CommandLine.arguments.contains("--surround-only") ? ["hevc-eac3", "hevc-legacy", "hevc4k-eac3"] : CommandLine.arguments.contains("--avc-only") ? ["avc-mixed"] : CommandLine.arguments.contains("--hevc-only") ? ["hevc-cra", "hevc-cra10", "hevc-legacy"]
             : ["large", "aac", "mp3", "flac", "ac3", "dts", "truehd", "ass", "legacy", "eac3", "hevc-cra", "hevc-cra10", "avc-mixed", "hevc-eac3", "hevc-legacy"]
         for codec in cases {
             print("CHECK \(codec)")
@@ -143,16 +143,21 @@ import AVFoundation
                 let text = String(decoding: subtitle, as: UTF8.self)
                 if index == 2 { try check(text.contains("Crossing cue"), "\(codec): distant seek retains a cue crossing three chunks") }
                 try check(text.contains("X-TIMESTAMP-MAP"), "\(codec): subtitle timestamp mapping \(index)")
-                if ["ac3", "eac3", "hevc-eac3", "hevc-legacy", "hevc4k-eac3"].contains(codec) {
+                if ["flac", "ac3", "eac3", "hevc-eac3", "hevc-legacy", "hevc4k-eac3"].contains(codec) {
                     let audioHead = try await fetch(root.appendingPathComponent("audio0-" + initialization))
                     let audioBody = try await fetch(root.appendingPathComponent("audio0-" + segments[index]))
                     try (audioHead + audioBody).write(to: directory.appendingPathComponent("audio\(index).mp4"))
+                    if codec == "flac" {
+                        let flacHead = try await fetch(root.appendingPathComponent("audio1-" + initialization))
+                        let flacBody = try await fetch(root.appendingPathComponent("audio1-" + segments[index]))
+                        try (flacHead + flacBody).write(to: directory.appendingPathComponent("flac\(index).mp4"))
+                    }
                 }
             }
             let asset = AVURLAsset(url: media.url)
             let subtitles = try await asset.loadMediaSelectionGroup(for: .legible)
             try check(subtitles?.options.count == (["hevc-eac3", "hevc-legacy", "hevc4k-eac3"].contains(codec) ? 8 : 2), "\(codec): AVFoundation exposes subtitle tracks: \(subtitles?.options.count ?? 0)")
-            if ["ac3", "eac3", "hevc-eac3", "hevc-legacy", "hevc4k-eac3"].contains(codec) {
+            if ["flac", "ac3", "eac3", "hevc-eac3", "hevc-legacy", "hevc4k-eac3"].contains(codec) {
                 let audio = try await asset.loadMediaSelectionGroup(for: .audible)
                 try check((audio?.options.count ?? 0) >= 2, "\(codec): AVFoundation exposes original and AAC audio")
             }
@@ -201,7 +206,7 @@ import AVFoundation
                 }
                 player.replaceCurrentItem(with: nil)
             }
-            try check(media.playbackPath == (["large", "aac", "ass", "legacy", "hevc-cra", "hevc-cra10", "avc-mixed"].contains(codec) ? .remux : .audioConversion), "\(codec): video remains stream copied")
+            try check(media.playbackPath == (["large", "aac", "flac", "ass", "legacy", "hevc-cra", "hevc-cra10", "avc-mixed"].contains(codec) ? .remux : .audioConversion), "\(codec): video remains stream copied")
             media.stop()
             await media.waitForProducer()
             try await provider.disconnect()

@@ -849,7 +849,7 @@ public struct MediaPreparer: Sendable {
                                      separateAudio: source.audio != nil, policy: source.conversionPolicy,
                                      enhancement: source.enhancement, appleProcessing: usesAppleProcessing,
                                      preserveSurround: !usesAppleProcessing && !source.audioProcessing.isActive,
-                                     forceAudioConversion: source.audioProcessing.isActive, progressiveAudio: mode == .progressiveHLS,
+                                     forceAudioConversion: source.audioProcessing.isActive, preserveFLAC: !source.isLive,
                                      losslessAudio: preferences.audioMode == .lossless)
             if mode == .progressiveHLS, plan.losslessAudio || source.audioProcessing.isActive, plan.audio.codec_name == "flac",
                plan.audio.fixedFLACBlockSamples == nil {
@@ -1672,7 +1672,7 @@ public struct MediaPreparer: Sendable {
                                         codec: "flac", channels: plan.audio.channels, primary: true))
             }
             renditions.append(.init(prefix: "audio0", label: "AAC Stereo", language: plan.audio.tags?.language, subtitle: false,
-                                    codec: "aac", channels: min(2, plan.audio.channels ?? 2), primary: !plan.losslessAudio))
+                                    codec: "aac", channels: plan.losslessAudio ? 2 : min(2, plan.audio.channels ?? 2), primary: !plan.losslessAudio))
         } else if plan.stereoFallback != nil {
             renditions.append(.init(prefix: "audio0", label: "AAC Stereo", language: plan.audio.tags?.language, subtitle: false))
         }
@@ -1868,6 +1868,11 @@ public struct MediaPreparer: Sendable {
     private func progressiveAudio(source: ResolvedSource, plan: PreparationPlan, timeline: RemuxTimeline, lossless: Bool,
                                   index: Int, start: Double, length: Double, directory: URL, executable: String,
                                   workspace: PreparationWorkspace) async throws {
+        if lossless, plan.audioAction == .copy {
+            try await progressiveFLAC(source: source, plan: plan, timeline: timeline, index: index,
+                                      start: start, length: length, directory: directory, executable: executable, workspace: workspace)
+            return
+        }
         let prefix = lossless ? "audio1" : "audio0"
         let rate = lossless ? (Int(plan.audio.sample_rate ?? "") ?? 48_000) : 48_000
         let frame = lossless ? 4096.0 : 1024.0
@@ -1884,7 +1889,7 @@ public struct MediaPreparer: Sendable {
         args += try Self.inputArguments(url: source.audio?.url ?? source.url, headers: source.audio?.headers ?? source.headers)
         args += ["-map", "0:\(plan.audio.index)", "-vn", "-sn", "-dn"]
         if lossless { args += ["-c:a", "flac", "-sample_fmt", "s32", "-frame_size", "4096", "-strict", "-2"] }
-        else { args += ["-c:a", "aac", "-ac", String(min(2, plan.audio.channels ?? 2)), "-b:a", "160k"] }
+        else { args += ["-c:a", "aac", "-ac", String(plan.losslessAudio ? 2 : min(2, plan.audio.channels ?? 2)), "-b:a", "160k"] }
         // Coarse Matroska clocks must be anchored before cutting decoded samples.
         var filters: [String] = []
         if plan.audio.codec_name == "truehd", seek > 0 {
@@ -1919,6 +1924,38 @@ public struct MediaPreparer: Sendable {
                  "-hls_fmp4_init_filename", String(format: "\(prefix)-init%06d.mp4", index),
                  "-hls_segment_filename", directory.appendingPathComponent(prefix + "-segment%06d.m4s").path,
                  "-start_number", String(index), directory.appendingPathComponent(prefix + "-part.m3u8").path]
+        _ = try await HelperProcess.run(executable: executable, arguments: args, timeout: index == 0 ? startupTimeout : timeout,
+                                       outputLimit: 4096, monitor: { try workspace.checkSize(maximumBytes) })
+    }
+
+    private func progressiveFLAC(source: ResolvedSource, plan: PreparationPlan, timeline: RemuxTimeline,
+                                 index: Int, start: Double, length: Double, directory: URL, executable: String,
+                                 workspace: PreparationWorkspace) async throws {
+        guard let block = plan.audio.fixedFLACBlockSamples, let rate = Int(plan.audio.sample_rate ?? "") else {
+            throw PreparationFailure.unsupported
+        }
+        let origin = Double(timeline.cuts[0].pts) * timeline.videoTimeBase
+        let declaredStart = Double(plan.audio.start_time ?? "") ?? 0
+        let audioOffset = source.audio == nil ? 0 : timeline.audioOffset
+        let anchor = Int64(((declaredStart - origin + audioOffset) * Double(rate)).rounded())
+        func edge(_ seconds: Double) -> Int64 {
+            Int64(ceil((seconds * Double(rate) - Double(anchor)) / Double(block) - 1e-7)) * Int64(block) + anchor
+        }
+        let first = edge(start), end = edge(start + length)
+        let seek = max(0, start + origin - timeline.sourceStart - 0.3)
+        // Recover the sample grid from coarse container clocks without touching compressed frame payloads.
+        let clock = "setts=time_base=1/\(rate),setts=ts='round((TS-\(MediaClock.seconds(declaredStart * Double(rate))))/\(block))*\(block)+\(anchor)':duration=\(block)"
+        let cut = "noise=amount=0:drop='lt(pts,\(first))+gte(pts,\(end))'"
+        var args = ["-v", "error", "-nostdin", "-n", "-copyts", "-noaccurate_seek", "-ss", MediaClock.seconds(seek),
+                    "-t", MediaClock.seconds(length + 1 + Double(block) / Double(rate))]
+        args += try Self.inputArguments(url: source.audio?.url ?? source.url, headers: source.audio?.headers ?? source.headers)
+        args += ["-map", "0:\(plan.audio.index)", "-vn", "-sn", "-dn", "-c:a", "copy", "-strict", "-2",
+                 "-bsf:a", clock + "," + cut, "-avoid_negative_ts", "disabled", "-output_ts_offset", "10",
+                 "-hls_segment_options", "use_editlist=0:movflags=+frag_discont:avoid_negative_ts=disabled",
+                 "-f", "hls", "-hls_segment_type", "fmp4", "-hls_time", "86400", "-hls_playlist_type", "vod",
+                 "-hls_fmp4_init_filename", String(format: "audio1-init%06d.mp4", index),
+                 "-hls_segment_filename", directory.appendingPathComponent("audio1-segment%06d.m4s").path,
+                 "-start_number", String(index), directory.appendingPathComponent("audio1-part.m3u8").path]
         _ = try await HelperProcess.run(executable: executable, arguments: args, timeout: index == 0 ? startupTimeout : timeout,
                                        outputLimit: 4096, monitor: { try workspace.checkSize(maximumBytes) })
     }
@@ -2466,6 +2503,8 @@ public struct MediaPreparer: Sendable {
         }
         var path: PlaybackPath {
             if videoAction == .convert { return .videoConversion }
+            // The primary FLAC packets stay copied; AAC is an independent compatibility rendition.
+            if losslessAudio && audioAction == .copy { return .remux }
             if audioAction == .convert || stereoFallbackAction == .convert { return .audioConversion }
             return .remux
         }
@@ -2476,7 +2515,7 @@ public struct MediaPreparer: Sendable {
     private static func plan(videoInput: Probe, audioInput: Probe, separateAudio: Bool,
                              policy: ConversionPolicy, enhancement: VideoEnhancement,
                              appleProcessing: Bool = false, preserveSurround: Bool = true,
-                             forceAudioConversion: Bool = false, progressiveAudio: Bool = false, losslessAudio: Bool = false) throws -> PreparationPlan {
+                             forceAudioConversion: Bool = false, preserveFLAC: Bool = false, losslessAudio: Bool = false) throws -> PreparationPlan {
         // A Dolby Vision enhancement layer muxed as its own track (profile 7
         // dual-track files) is never a candidate: it has no base layer of its
         // own and isn't a displayable picture.
@@ -2491,8 +2530,12 @@ public struct MediaPreparer: Sendable {
         let audioAction: TrackAction
         let stereoFallback: Stream?
         let stereoFallbackAction: TrackAction?
-        let lossless = losslessAudio ? audioInput.streams.first(where: { $0.losslessAudioCandidate
-            || (forceAudioConversion && $0.convertibleAudio && (Int($0.bits_per_raw_sample ?? "") ?? 24) <= 24) }) : nil
+        let lossless = audioInput.streams.first(where: {
+            losslessAudio && ($0.losslessAudioCandidate
+                || forceAudioConversion && $0.convertibleAudio && (Int($0.bits_per_raw_sample ?? "") ?? 24) <= 24)
+                || preserveFLAC && enhancement == .original && !forceAudioConversion
+                    && $0.codec_name == "flac" && $0.losslessAudioCandidate
+        })
         if losslessAudio, lossless == nil, aac == nil, !(preserveSurround && dolby != nil) {
             throw AppFailure(.unsupportedOperation, "This audio format cannot be preserved as lossless FLAC. Choose Compatible audio to use AAC stereo.")
         }
@@ -2511,7 +2554,7 @@ public struct MediaPreparer: Sendable {
             }
         } else if let lossless {
             audio = lossless
-            audioAction = lossless.codec_name == "flac" && !forceAudioConversion && !progressiveAudio ? .copy : .convert
+            audioAction = lossless.codec_name == "flac" && !forceAudioConversion ? .copy : .convert
             stereoFallback = lossless
             stereoFallbackAction = .convert
             usesLossless = true

@@ -11,7 +11,7 @@ struct MacMediaHardwareChecks {
         environment["AIRTHROW_FFMPEG"] = root.appendingPathComponent("fixture-ffmpeg").path
         let cases: [(String, String, VideoEnhancement, PlaybackPath)] = [
             ("remux", "input.mkv", .original, .remux),
-            ("audio", "flac.mkv", .original, .audioConversion),
+            ("audio", "flac.mkv", .original, .remux),
             ("h264", "input.mkv", .upscale1080, .videoConversion),
             ("hevc", "input.mkv", .upscale4K, .videoConversion),
             ("cleanup", "input.mkv", .cleanup1080, .videoConversion),

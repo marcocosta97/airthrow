@@ -49,7 +49,8 @@ for name, encoder in [('aac','aac'), ('mp3','libmp3lame'), ('flac','flac'), ('ac
     if not (OUT / (name + '.mkv')).exists():
         run([FFMPEG, '-v', 'error', '-y', '-i', OUT / 'base.mkv', '-i', OUT / 'en.srt', '-i', OUT / 'it.srt',
              '-map', '0', '-map', '1', '-map', '2', '-c:v', 'copy', '-c:a', encoder, '-strict', '-2', '-c:s', 'ass' if name == 'ass' else 'srt',
-             '-metadata:s:s:0', 'language=eng', '-metadata:s:s:1', 'language=ita', OUT / (name + '.mkv')])
+             '-metadata:s:s:0', 'language=eng', '-metadata:s:s:1', 'language=ita',
+             *(['-sample_fmt:a', 's32', '-bits_per_raw_sample:a', '24'] if name == 'flac' else []), OUT / (name + '.mkv')])
 
 # The first half has closed GOPs; only later cues become AVC recovery points.
 if not (OUT / 'avc-mixed.mkv').exists():
@@ -72,7 +73,8 @@ for name, pixel in [('hevc-cra', 'yuv420p'), ('hevc-cra10', 'yuv420p10le')]:
              '-color_trc', 'bt709', '-color_primaries', 'bt709', '-colorspace', 'bt709',
              '-x265-params', 'keyint=48:min-keyint=48:scenecut=0:open-gop=1:colorprim=bt709:transfer=bt709:colormatrix=bt709:log-level=error',
              '-c:a', 'aac', '-ac', '2', '-c:s', 'srt',
-             '-metadata:s:s:0', 'language=eng', '-metadata:s:s:1', 'language=ita', OUT / (name + '.mkv')])
+             '-metadata:s:s:0', 'language=eng', '-metadata:s:s:1', 'language=ita',
+             *(['-sample_fmt:a', 's32', '-bits_per_raw_sample:a', '24'] if name == 'flac' else []), OUT / (name + '.mkv')])
 
 # Combine HEVC Main 10, Dolby audio and eight text tracks, not just AAC/HEVC.
 if not (OUT / 'hevc-eac3.mkv').exists():
@@ -237,9 +239,9 @@ server = ThreadingHTTPServer(('127.0.0.1',0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
     build_check('IncrementalShareChecks', OUT / 'Checks')
-    result = run([OUT / 'Checks', f'http://127.0.0.1:{server.server_port}/', OUT, *[flag for flag in ['--hevc-only', '--avc-only', '--surround-only'] if flag in sys.argv]], timeout=300)
+    result = run([OUT / 'Checks', f'http://127.0.0.1:{server.server_port}/', OUT, *[flag for flag in ['--hevc-only', '--avc-only', '--surround-only', '--flac-only'] if flag in sys.argv]], timeout=300)
     print(result.stdout, flush=True)
-    cases = ['hevc-eac3', 'hevc-legacy', 'hevc4k-eac3'] if '--surround-only' in sys.argv else ['avc-mixed'] if '--avc-only' in sys.argv else ['hevc-cra','hevc-cra10','hevc-legacy'] if '--hevc-only' in sys.argv else ['large','aac','mp3','flac','ac3','eac3','dts','truehd','ass','legacy','hevc-cra','hevc-cra10','avc-mixed','hevc-eac3','hevc-legacy']
+    cases = ['flac'] if '--flac-only' in sys.argv else ['hevc-eac3', 'hevc-legacy', 'hevc4k-eac3'] if '--surround-only' in sys.argv else ['avc-mixed'] if '--avc-only' in sys.argv else ['hevc-cra','hevc-cra10','hevc-legacy'] if '--hevc-only' in sys.argv else ['large','aac','mp3','flac','ac3','eac3','dts','truehd','ass','legacy','hevc-cra','hevc-cra10','avc-mixed','hevc-eac3','hevc-legacy']
     for codec in cases:
         for file in sorted((OUT / codec).glob('*.mp4')):
             run([FFMPEG, '-v', 'error', '-xerror', '-i', file, '-f', 'null', '-'], timeout=30)
@@ -247,8 +249,11 @@ try:
             if file.name.startswith('chunk'):
                 assert next(s for s in info['streams'] if s['codec_type']=='video')['codec_name']==('hevc' if codec.startswith('hevc') else 'h264')
                 expected = 'eac3' if codec in ['hevc-eac3', 'hevc-legacy', 'hevc4k-eac3'] else codec if codec in ['ac3','eac3'] else 'aac'
-                assert next(s for s in info['streams'] if s['codec_type']=='audio')['codec_name']==expected
-            else: assert info['streams'][0]['codec_name']=='aac'
+                if codec == 'flac':
+                    assert not any(s['codec_type'] == 'audio' for s in info['streams']), 'FLAC primary should use a separate rendition'
+                else:
+                    assert next(s for s in info['streams'] if s['codec_type']=='audio')['codec_name']==expected
+            else: assert info['streams'][0]['codec_name']==('flac' if file.name.startswith('flac') else 'aac')
     def packets(file, hevc=False):
         if hevc:
             # Framing normalization can repeat initialization SEI at recovery
@@ -261,12 +266,20 @@ try:
     for codec in cases:
         chunks = sorted((OUT / codec).glob('chunk*.mp4'), key=lambda p: int(p.stem[5:]))
         clocks = [fragment_decode_times(p.read_bytes()) for p in chunks]
-        assert clocks and all(len(t) == 2 and min(t) > 0 for t in clocks), codec
+        assert clocks and all(len(t) == (1 if codec == 'flac' else 2) and min(t) > 0 for t in clocks), codec
         assert all(all(b > a for a,b in zip(first,second)) for first,second in zip(clocks,clocks[1:])), codec
         print('PASS absolute decode timestamps advance across every fragment:', codec)
         hevc = codec.startswith('hevc')
         assert [h for p in chunks for h in packets(p, hevc)] == packets(OUT / (codec + '.mkv'), hevc), codec
         print('PASS identical ordered compressed picture NALs:' if hevc else 'PASS identical ordered compressed video packets:', codec)
+    if 'flac' in cases:
+        def audio_hashes(file):
+            data = json.loads(run([FFPROBE, '-v', 'error', '-select_streams', 'a:0', '-show_packets',
+                                  '-show_data_hash', 'sha256', '-of', 'json', file]).stdout)
+            return [packet['data_hash'] for packet in data['packets']]
+        copied = sorted((OUT / 'flac').glob('flac*.mp4'), key=lambda p: int(p.stem[4:]))
+        assert [h for file in copied for h in audio_hashes(file)] == audio_hashes(OUT / 'flac.mkv')
+        print('PASS remote indexed FLAC retains identical ordered compressed packets')
     for codec in [c for c in cases if c in ['hevc-cra', 'hevc-cra10', 'avc-mixed', 'hevc-eac3', 'hevc-legacy', 'hevc4k-eac3']]:
         listing = OUT / (codec + '-concat.txt')
         listing.write_text(''.join("file '" + str(p.resolve()) + "'\n" for p in sorted((OUT / codec).glob('chunk*.mp4'), key=lambda p: int(p.stem[5:]))))
