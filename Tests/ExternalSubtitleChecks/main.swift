@@ -110,6 +110,21 @@ struct ExternalSubtitleChecks {
         try check(completeGroup?.options.isEmpty == false, "Complete-file preparation dropped external captions")
         complete.stop(); await complete.waitForProducer()
         print("PASS complete-file external subtitle compatibility")
+        let retainedPreparer = MediaPreparer(environment: environment,
+            preferences: PreparationPreferences(maximumBytes: 32 * 1024 * 1024, retainAll: true))
+        do {
+            let unexpected = try await retainedPreparer.prepare(source)
+            unexpected.stop(); await unexpected.waitForProducer()
+            try check(false, "Keep all output silently enabled complete-file preparation")
+        } catch let failure as AppFailure {
+            try check(failure.code == .unsupportedOperation && failure.message.contains("explicitly selected"),
+                      "Retained external subtitles lost the explicit-backup explanation")
+        }
+        let retainedBackup = try await retainedPreparer.prepare(source, mode: .completeFile)
+        let retainedGroup = try await AVURLAsset(url: retainedBackup.url).loadMediaSelectionGroup(for: .legible)
+        try check(retainedGroup?.options.isEmpty == false, "Explicit retained subtitle backup lost native captions")
+        retainedBackup.stop(); await retainedBackup.waitForProducer()
+        print("PASS retained external captions require explicit full backup and remain natively selectable")
         let embedded = try await MediaPreparer(environment: environment, preferences: prefs)
             .prepare(ResolvedSource(url: directory.appendingPathComponent("embedded.mkv"), needsPreparation: true))
         try check(embedded.usesBoundedCache, "Indexed Matroska captions still required experimental opt-in")

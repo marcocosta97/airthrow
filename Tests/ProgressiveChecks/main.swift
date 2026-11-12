@@ -141,10 +141,19 @@ struct ProgressiveChecks {
 
         var fallbackEnvironment = environment
         fallbackEnvironment["AIRTHROW_FFMPEG"] = directory.appendingPathComponent("fallback-ffmpeg").path
-        let fallback = try await MediaPreparer(environment: fallbackEnvironment, preferences: PreparationPreferences(retainAll: true)).prepare(source)
-        try check(fallback.url.pathExtension == "mp4", "Startup failure did not use complete-file fallback")
+        let failedProgressive = MediaPreparer(environment: fallbackEnvironment, preferences: PreparationPreferences(retainAll: true))
+        do {
+            let unexpected = try await failedProgressive.prepare(source)
+            unexpected.stop()
+            try check(false, "Failed progressive mux silently used complete-file preparation")
+        } catch let failure as AppFailure {
+            try check(failure.code == .unsupportedOperation && failure.message.contains("compatibility backup"),
+                      "Progressive failure did not explain the explicit compatibility backup")
+        }
+        let fallback = try await failedProgressive.prepare(source, mode: .completeFile)
+        try check(fallback.url.pathExtension == "mp4", "Explicit startup compatibility backup did not finish")
         fallback.stop()
-        print("PASS complete-file fallback before handoff")
+        print("PASS startup failure requires explicit complete-file backup before handoff")
 
         // Every enhancement hands off a verified buffer while encoding continues.
         // 4K uses HEVC/fMP4; no whole-file wait and no special environment opt-in.
@@ -251,9 +260,18 @@ struct ProgressiveChecks {
 
         let timedPreparer = MediaPreparer(environment: environment, maximumBytes: 2 * 1024 * 1024 * 1024,
                                           startupTimeout: .milliseconds(200))
-        let timedFallback = try await timedPreparer.prepare(ResolvedSource(url: URL(string: base + "/combined.mp4")!))
-        try check(timedFallback.url.pathExtension == "mp4", "Startup deadline did not use complete-file fallback")
-        timedFallback.stop()
+        let timedSource = ResolvedSource(url: URL(string: base + "/combined.mp4")!)
+        do {
+            let unexpected = try await timedPreparer.prepare(timedSource)
+            unexpected.stop()
+            try check(false, "Startup deadline silently used complete-file preparation")
+        } catch let failure as AppFailure {
+            try check(failure.code == .unsupportedOperation && failure.message.contains("compatibility backup"),
+                      "Startup deadline did not explain the explicit compatibility backup")
+        }
+        let timedBackup = try await timedPreparer.prepare(timedSource, mode: .completeFile)
+        try check(timedBackup.url.pathExtension == "mp4", "Explicit compatibility backup did not finish")
+        timedBackup.stop()
         var limitedEnvironment = environment
         limitedEnvironment["AIRTHROW_FFMPEG"] = directory.appendingPathComponent("oversized-ffmpeg").path
         do {

@@ -130,6 +130,19 @@ import CoreText
         do { _ = try BitmapSubtitles.decode(sup, start: 0, end: 61); try check(false, "Oversized OCR window accepted") } catch is AppFailure { }
         print("PASS real Vision English/Italian OCR, PGS timing/clear/carry-in/position, cache, malformed bounds and cancellation")
         let local = directory.appendingPathComponent("bitmap.mkv")
+        var aiEnvironment = ProcessInfo.processInfo.environment
+        aiEnvironment["AIRTHROW_MEDIA_HOST"] = "127.0.0.1"
+        let aiSource = ResolvedSource(url: local, needsPreparation: true, conversionPolicy: .allowVideo)
+            .withImageSubtitleRecognition(true).withEnhancement(.cleanup1080)
+        do {
+            let unexpected = try await MediaPreparer(environment: aiEnvironment,
+                preferences: PreparationPreferences(aiBeforePlayback: true, noiseReduction: .gpu)).prepare(aiSource)
+            unexpected.stop(); await unexpected.waitForProducer()
+            try check(false, "Preparation before playback silently enabled complete PGS OCR")
+        } catch let failure as AppFailure {
+            try check(failure.code == .unsupportedOperation && failure.message.contains("rolling preparation"),
+                      "Effective complete mode did not reject rolling-only OCR")
+        }
         let index = try await RemoteRemuxIndex.subtitles(url: local, headers: [:], streams: [2])
         print("PASS synthetic Matroska PGS index (\(index.tracks[0].cues.count) cues)")
         guard let fragment = try await index.fragment(track: 0, start: 6, end: 12, bitmapContext: true) else {

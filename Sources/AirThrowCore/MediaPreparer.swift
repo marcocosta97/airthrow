@@ -874,7 +874,6 @@ public struct MediaPreparer: Sendable {
             if externalSubtitles != nil && (source.isLive || videoInput.format.format_name == "hls") {
                 throw AppFailure(.unsupportedOperation, "External subtitles require finite file-based video. Live and HLS streams are unsupported.")
             }
-            if externalSubtitles != nil && preferences.retainAll { mode = .completeFile }
             if !source.isLive && !subtitleInputs.isEmpty && !indexedSubtitleContainers
                 && mode == .progressiveHLS && !preferences.retainAll {
                 throw AppFailure(.unsupportedOperation, "This container's text tracks need complete-file preparation. Choose the complete-file backup explicitly; no full download was started.")
@@ -912,6 +911,12 @@ public struct MediaPreparer: Sendable {
             let usesAppleProcessing = source.upscaler.isAI && source.enhancement != .original
                 || source.enhancement.cleansUp && noiseReduction != .ffmpeg
             if usesAppleProcessing && preferences.aiBeforePlayback { mode = .completeFile }
+            if externalSubtitles != nil, preferences.retainAll, mode == .progressiveHLS {
+                throw AppFailure(.unsupportedOperation, "External subtitles require rolling preparation unless the complete-file backup is explicitly selected. Turn off Keep all prepared video or enable Prepare the whole file before playback.")
+            }
+            if source.recognizeImageSubtitles, mode != .progressiveHLS {
+                throw BitmapSubtitles.failure("PGS recognition requires rolling preparation. Turn off preparation before playback or use an external text subtitle file.")
+            }
             // The inspect step copies HDR10/HLG and compatible Dolby Vision Main
             // 10 video unmodified at Original quality; it rejects encrypted,
             // attached-picture and unknown tracks, refuses HDR/Dolby Vision for

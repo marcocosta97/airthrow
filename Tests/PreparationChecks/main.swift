@@ -406,24 +406,48 @@ struct PreparationChecks {
         catch is URLError {}
         print("PASS remux, GET/HEAD, open/closed/suffix ranges, invalid ranges, token route and server shutdown")
 
-        // A finite text-subtitle input must keep both languages as native MP4
-        // tracks, even if progressive delivery was requested for other media.
+        // Retaining all output does not authorize an automatic complete-file fallback.
         let subtitleSource = ResolvedSource(url: URL(string: base + "/subtitles.mkv")!)
-        let subtitleMedia = try await preparer.prepare(subtitleSource, mode: .progressiveHLS)
-        try check(subtitleMedia.url.pathExtension == "mp4",
-                  "Finite subtitle input was sent through MPEG-TS instead of native MP4")
+        do {
+            let unexpected = try await preparer.prepare(subtitleSource, mode: .progressiveHLS)
+            unexpected.stop()
+            try check(false, "Progressive subtitles silently used the complete-file backup")
+        } catch let failure as AppFailure {
+            try check(failure.code == .unsupportedOperation && failure.message.contains("No complete-file preparation was started"),
+                      "Unindexed progressive subtitle rejection lost its explicit-backup contract")
+        }
+        // An explicit backup still preserves both selectable text languages.
+        let subtitleMedia = try await preparer.prepare(subtitleSource, mode: .completeFile)
+        try check(subtitleMedia.url.pathExtension == "m3u8",
+                  "Complete subtitle backup did not retain selectable HLS sidecars")
         let (subtitleBytes, subtitleResponse) = try await fetch(subtitleMedia.url)
-        try check(subtitleResponse.statusCode == 200 && subtitleBytes.count > 1000,
-                  "Prepared file with subtitles was not delivered")
-        try subtitleBytes.write(to: directory.appendingPathComponent("subtitle-remuxed.mp4"))
+        let subtitleMaster = String(decoding: subtitleBytes, as: UTF8.self)
+        try check(subtitleResponse.statusCode == 200 && subtitleMaster.hasPrefix("#EXTM3U")
+                  && subtitleMaster.contains("SUBTITLES="), "Complete subtitle master was not delivered")
+        let subtitleBase = subtitleMedia.url.deletingLastPathComponent()
+        let (subtitleVideoPlaylist, videoPlaylistResponse) = try await fetch(subtitleBase.appendingPathComponent("stream_0.m3u8"))
+        let videoSegments = String(decoding: subtitleVideoPlaylist, as: UTF8.self).split(separator: "\n").filter { !$0.hasPrefix("#") }
+        try check(videoPlaylistResponse.statusCode == 200 && !videoSegments.isEmpty, "Complete subtitle video playlist is empty")
+        let (subtitleVideoBytes, subtitleVideoResponse) = try await fetch(subtitleBase.appendingPathComponent(String(videoSegments[0])))
+        try check(subtitleVideoResponse.statusCode == 200 && subtitleVideoBytes.count > 1000,
+                  "Complete subtitle backup did not deliver actual video media")
+        try subtitleBytes.write(to: directory.appendingPathComponent("subtitle-master.m3u8"))
         let subtitleAsset = AVURLAsset(url: subtitleMedia.url)
         let subtitleGroup = try await subtitleAsset.loadMediaSelectionGroup(for: .legible)
         try check((subtitleGroup?.options.count ?? 0) >= 2 &&
                   subtitleGroup?.options.contains(where: { $0.locale?.identifier.hasPrefix("it") == true }) == true &&
                   subtitleGroup?.options.contains(where: { $0.locale?.identifier.hasPrefix("en") == true }) == true,
                   "Prepared file did not expose both native subtitle languages: \(subtitleGroup?.options.map { "\($0.displayName):\($0.locale?.identifier ?? "nil")" } ?? [])")
+        var subtitleTexts: [String] = []
+        for index in 0..<2 {
+            let (text, response) = try await fetch(subtitleMedia.url.deletingLastPathComponent().appendingPathComponent("subtitle\(index)-segment000000.vtt"))
+            try check(response.statusCode == 200, "Complete subtitle backup lost a sidecar")
+            subtitleTexts.append(String(decoding: text, as: UTF8.self))
+        }
+        try check(subtitleTexts.contains { $0.contains("Ciao") } && subtitleTexts.contains { $0.contains("Hello") },
+                  "Complete subtitle backup lost a language's text")
         subtitleMedia.stop()
-        print("PASS finite remux retains two selectable text subtitle tracks")
+        print("PASS explicit complete backup retains two selectable text subtitle tracks and progressive never silently falls back")
 
         // Live MPEG-TS does not carry soft text tracks yet. A subtitle-bearing
         // source must still keep its video/audio playback path working.
