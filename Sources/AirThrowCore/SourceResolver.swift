@@ -70,6 +70,7 @@ public struct ResolvedSource: Sendable {
     /// preparation warms this position without encoding all preceding chunks.
     public var preparationPosition: Double? = nil
     public private(set) var externalSubtitles: ExternalSubtitles? = nil
+    public private(set) var recognizeImageSubtitles = false
     /// A concrete processing tier chosen by the selector. Nil means the tier is
     /// derived from `needsPreparation`; set it to request audio/video conversion.
     public private(set) var plannedPath: PlaybackPath?
@@ -142,6 +143,16 @@ public struct ResolvedSource: Sendable {
         result.externalSubtitles = subtitles
         result.needsPreparation = true
         if result.playbackPath == .direct { result.plannedPath = .remux }
+        return result
+    }
+
+    public func withImageSubtitleRecognition(_ enabled: Bool) -> ResolvedSource {
+        var result = self
+        result.recognizeImageSubtitles = enabled
+        if enabled {
+            result.needsPreparation = true
+            if result.playbackPath == .direct { result.plannedPath = .remux }
+        }
         return result
     }
 

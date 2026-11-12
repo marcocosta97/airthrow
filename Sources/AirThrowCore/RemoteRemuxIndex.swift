@@ -393,9 +393,21 @@ enum RemoteRemuxIndex {
         let info: Data
         let tracks: [Track]
 
-        func fragment(track index: Int, start: Double, end: Double) async throws -> Data? {
+        func fragment(track index: Int, start: Double, end: Double, bitmapContext: Bool = false) async throws -> Data? {
             let track = tracks[index]
-            let cues = track.cues.filter { $0.time < end && ($0.duration == nil || $0.time + $0.duration! > start) }
+            let cues: [Cue]
+            if bitmapContext {
+                // PGS epochs carry palettes/objects and zero-duration clear packets across seeks.
+                // shortcut: reconstruct at most 60 seconds of state; older incomplete epochs require external text subtitles.
+                let cutoff = max(0, start - 60)
+                let before = track.cues.filter { $0.time <= end && $0.time >= cutoff }
+                let previous = track.cues.last { $0.time < cutoff }
+                let after = track.cues.first { $0.time > end }
+                cues = (previous.map { [$0] } ?? []) + before + (after.map { [$0] } ?? [])
+                guard cues.count <= 256 else { throw BitmapSubtitles.failure("Too many PGS packets in one seek window.") }
+            } else {
+                cues = track.cues.filter { $0.time < end && ($0.duration == nil || $0.time + $0.duration! > start) }
+            }
             if cues.isEmpty { return nil }
             let reader = try await RemuxRangeReader.open(url, headers: headers)
             var clusters = Data()
@@ -426,7 +438,14 @@ enum RemoteRemuxIndex {
                     for _ in 0..<4096 {
                         let child = try await header(reader, cursor)
                         guard child.start + child.size <= cluster.start + cluster.size else { throw PreparationFailure.unsupported }
-                        if child.id == 0xa0 {
+                        if bitmapContext && child.id == 0xa3 {
+                            let prefix = try await reader.read(child.start, Int(min(12, child.size)))
+                            let (number, width) = try vint(prefix, 0)
+                            guard prefix.count >= width + 3 else { throw PreparationFailure.unsupported }
+                            let delta = Int16(bitPattern: UInt16(try prefix.uint(width, 2)))
+                            let time = (Double(clusterTime) + Double(delta)) * Double(scale) / 1e9
+                            if number == track.number && abs(time - cue.time) < 0.000001 { group = child }
+                        } else if child.id == 0xa0 {
                             var blockOffset = child.start
                             for _ in 0..<16 {
                                 let field = try await header(reader, blockOffset)
@@ -449,19 +468,19 @@ enum RemoteRemuxIndex {
                         if cursor >= cluster.start + cluster.size { break }
                     }
                 }
-                guard let group, group.id == 0xa0, group.size <= 1024 * 1024,
+                guard let group, group.id == 0xa0 || (bitmapContext && group.id == 0xa3), group.size <= 1024 * 1024,
                       group.start + group.size <= cluster.start + cluster.size else { throw PreparationFailure.unsupported }
                 let body = try await reader.read(group.start, Int(group.size))
-                let fields = try elements(body)
-                guard let block = fields.first(where: { $0.id == 0xa1 }),
-                      try vint(block.data, 0).0 == track.number else { throw PreparationFailure.unsupported }
+                let fields = group.id == 0xa0 ? try elements(body) : []
+                guard let block = group.id == 0xa3 ? body : fields.first(where: { $0.id == 0xa1 })?.data,
+                      try vint(block, 0).0 == track.number else { throw PreparationFailure.unsupported }
                 // Missing CueDuration is legal. Use the packet's BlockDuration
                 // before deciding whether an older cue still overlaps this seek.
-                let ticks = try integer(fields, 0x9b)
+                let ticks = bitmapContext ? 0 : try integer(fields, 0x9b)
                 let scaleFields = try elements(info)
                 let scale = scaleFields.contains(where: { $0.id == 0x2ad7b1 }) ? try integer(scaleFields, 0x2ad7b1) : 1_000_000
-                if cue.time + Double(ticks) * Double(scale) / 1e9 <= start { continue }
-                clusters += element(0x1f43b675, element(0xe7, timestamp) + element(0xa0, body))
+                if !bitmapContext && cue.time + Double(ticks) * Double(scale) / 1e9 <= start { continue }
+                clusters += element(0x1f43b675, element(0xe7, timestamp) + element(group.id, body))
                 guard clusters.count <= 8 * 1024 * 1024 else { throw PreparationFailure.limit }
             }
             guard !clusters.isEmpty else { return nil }

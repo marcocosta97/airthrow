@@ -785,10 +785,19 @@ public struct MediaPreparer: Sendable {
             // Complete-file delivery retains native MP4 subtitle tracks. The
             // on-demand path publishes indexed Matroska text as WebVTT renditions.
             let subtitleInputs: [(input: Int, stream: Stream)] =
-                videoInput.streams.filter(\.supportedTextSubtitle).map { (0, $0) }
-                + (source.audio == nil ? [] : audioInput.streams.filter(\.supportedTextSubtitle).map { (1, $0) })
+                videoInput.streams.filter { $0.supportedTextSubtitle || (source.recognizeImageSubtitles && $0.codec_name == "hdmv_pgs_subtitle") }.map { (0, $0) }
+                + (source.audio == nil ? [] : audioInput.streams.filter { $0.supportedTextSubtitle || (source.recognizeImageSubtitles && $0.codec_name == "hdmv_pgs_subtitle") }.map { (1, $0) })
+            if source.recognizeImageSubtitles {
+                guard !source.isLive, videoInput.format.format_name != "hls", mode == .progressiveHLS, !preferences.retainAll else {
+                    throw BitmapSubtitles.failure("Use finite file-based video with rolling preparation. Complete-file and live preparation are unsupported.")
+                }
+                let imageTracks = videoInput.streams + (source.audio == nil ? [] : audioInput.streams)
+                guard !imageTracks.contains(where: { $0.codec_type == "subtitle" && ["dvd_subtitle", "dvb_subtitle", "xsub"].contains($0.codec_name ?? "") }) else {
+                    throw BitmapSubtitles.failure("This video contains DVD/VobSub or another unsupported image subtitle format. Use Blu-ray PGS or an external text subtitle file.")
+                }
+            }
             guard source.isLive || subtitleInputs.count <= 8 else {
-                throw AppFailure(.unsupportedOperation, "Preparation supports up to eight text subtitle tracks. No tracks were discarded.")
+                throw AppFailure(.unsupportedOperation, "Preparation supports up to eight subtitle tracks. No tracks were discarded.")
             }
             let indexedSubtitleContainers = subtitleInputs.allSatisfy {
                 ($0.input == 0 ? videoInput : audioInput).format.format_name == "matroska,webm"
@@ -1592,6 +1601,9 @@ public struct MediaPreparer: Sendable {
 
     private struct TextSubtitleRenditions: Sendable {
         let indexed: [(RemoteRemuxIndex.SubtitleIndex, Int)]
+        let bitmap: [Bool]
+        let languages: [String?]
+        let recognition = BitmapSubtitles()
         let external: ExternalSubtitles?
         let renditions: [CachedHLS.Rendition]
     }
@@ -1617,12 +1629,12 @@ public struct MediaPreparer: Sendable {
             }
         }
         var renditions = subtitles.enumerated().map { index, subtitle in
-            CachedHLS.Rendition(prefix: "subtitle\(index)", label: subtitle.stream.tags?.title ?? subtitle.stream.tags?.language ?? "Subtitles \(index + 1)", language: subtitle.stream.tags?.language, subtitle: true)
+            CachedHLS.Rendition(prefix: "subtitle\(index)", label: (subtitle.stream.tags?.title ?? subtitle.stream.tags?.language ?? "Subtitles \(index + 1)") + (subtitle.stream.codec_name == "hdmv_pgs_subtitle" ? " (OCR)" : ""), language: subtitle.stream.tags?.language, subtitle: true)
         }
         if let external = source.externalSubtitles {
             renditions.append(.init(prefix: "external", label: external.name, language: nil, subtitle: true))
         }
-        return TextSubtitleRenditions(indexed: subtitleSources, external: source.externalSubtitles, renditions: renditions)
+        return TextSubtitleRenditions(indexed: subtitleSources, bitmap: subtitles.map { $0.stream.codec_name == "hdmv_pgs_subtitle" }, languages: subtitles.map { $0.stream.tags?.language }, external: source.externalSubtitles, renditions: renditions)
     }
 
     private func writeTextSubtitles(_ tracks: TextSubtitleRenditions, index: Int, start: Double, length: Double,
@@ -1632,14 +1644,30 @@ public struct MediaPreparer: Sendable {
             PreparationTrace.current?.mark(.subtitleRead)
             let file = directory.appendingPathComponent("subtitle\(track)-input.mkv")
             let output = directory.appendingPathComponent(String(format: "subtitle%d-segment%06d.vtt", track, index))
-            if let data = try await entry.0.fragment(track: entry.1, start: origin, end: origin + length) {
+            if let data = try await entry.0.fragment(track: entry.1, start: origin, end: origin + length, bitmapContext: tracks.bitmap[track]) {
                 try data.write(to: file)
                 try workspace.checkSize(maximumBytes)
                 defer { try? FileManager.default.removeItem(at: file) }
                 PreparationTrace.current?.mark(.subtitleMux)
-                _ = try await HelperProcess.run(executable: ffmpeg,
-                    arguments: ["-v", "error", "-nostdin", "-n", "-copyts", "-i", file.path, "-map", "0:s:0", "-c:s", "webvtt", output.path],
-                    timeout: timeout, outputLimit: 4096, monitor: { try workspace.checkSize(maximumBytes) })
+                if tracks.bitmap[track] {
+                    let sup = directory.appendingPathComponent("subtitle\(track)-input.sup")
+                    defer { try? FileManager.default.removeItem(at: sup) }
+                    _ = try await HelperProcess.run(executable: ffmpeg,
+                        arguments: ["-v", "error", "-nostdin", "-n", "-copyts", "-i", file.path, "-map", "0:s:0", "-c:s", "copy", "-f", "sup", sup.path],
+                        timeout: min(timeout, .seconds(30)), outputLimit: 4096, monitor: {
+                            try workspace.checkSize(maximumBytes)
+                            let size = (try? sup.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                            guard size <= 8 * 1024 * 1024 else { throw BitmapSubtitles.failure("PGS window exceeds 8 MiB.") }
+                        })
+                    let data = try Data(contentsOf: sup)
+                    let webVTT = try await tracks.recognition.webVTT(data, start: origin, end: origin + length, language: tracks.languages[track])
+                    try Task.checkCancellation()
+                    try webVTT.write(to: output, options: .atomic)
+                } else {
+                    _ = try await HelperProcess.run(executable: ffmpeg,
+                        arguments: ["-v", "error", "-nostdin", "-n", "-copyts", "-i", file.path, "-map", "0:s:0", "-c:s", "webvtt", output.path],
+                        timeout: timeout, outputLimit: 4096, monitor: { try workspace.checkSize(maximumBytes) })
+                }
             } else { try Data("WEBVTT\n\n".utf8).write(to: output) }
             let text = try String(contentsOf: output, encoding: .utf8)
             guard text.hasPrefix("WEBVTT\n") else { throw PreparationFailure.failed }

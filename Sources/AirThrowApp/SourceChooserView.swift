@@ -19,6 +19,7 @@ struct VideoMenuView: View {
     @SwiftUI.State private var draftOutput4K = false
     @SwiftUI.State private var draftAudioDelay = 0.0
     @SwiftUI.State private var draftNightMode = false
+    @SwiftUI.State private var draftRecognizeImages = false
     @SwiftUI.State private var draftSourceIDs: [String] = []
     private var status: PlaybackSnapshot { controller.snapshot }
     private var sources: [SourceOptionSnapshot] { status.sources ?? [] }
@@ -90,6 +91,7 @@ struct VideoMenuView: View {
         draftVideo != videoSelection || draftAction != enhancementAction
             || (draftAction != .original && draftOutput4K != controller.enhancementOutput4K)
             || draftProcessing != controller.audioProcessing
+            || draftRecognizeImages != controller.recognizeImageSubtitles
     }
     private var draftProcessing: AudioProcessingOptions {
         AudioProcessingOptions(delaySeconds: draftAudioDelay, nightMode: draftNightMode)
@@ -229,6 +231,13 @@ struct VideoMenuView: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Divider()
+                Toggle("Recognize image subtitles (OCR)", isOn: $draftRecognizeImages)
+                    .toggleStyle(.checkbox)
+                    .disabled(isLive)
+                Text("Blu-ray PGS only. Recognized on this Mac as needed; words may be inaccurate. Restarts this video. Requires rolling preparation.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Divider()
                 if controller.canAddExternalSubtitles {
                     Button(controller.externalSubtitles == nil ? "Add Subtitles…" : "Replace Subtitles…") {
                         chooseExternalSubtitles()
@@ -337,6 +346,7 @@ struct VideoMenuView: View {
         draftOutput4K = controller.enhancementOutput4K
         draftAudioDelay = controller.audioProcessing.delaySeconds
         draftNightMode = controller.audioProcessing.nightMode
+        draftRecognizeImages = controller.recognizeImageSubtitles
         draftSourceIDs = sources.map(\.id)
     }
 
@@ -348,7 +358,7 @@ struct VideoMenuView: View {
             try controller.applyVideoOptions(
                 sourceID: draftVideo == videoSelection ? nil : draftVideo,
                 enhancement: draftAction.enhancement(output4K: draftOutput4K),
-                output4K: draftOutput4K, audioProcessing: draftProcessing)
+                output4K: draftOutput4K, audioProcessing: draftProcessing, recognizeImageSubtitles: draftRecognizeImages)
         }
     }
 

@@ -165,6 +165,10 @@ jobs:
         if: matrix.group == 'preparation'
         run: python3 scripts/direct-flac-checks.py
 
+      - name: Bitmap subtitle recognition and incremental delivery
+        if: matrix.group == 'preparation'
+        run: python3 scripts/bitmap-subtitle-checks.py
+
       - name: Timeline previews and cancellation
         if: matrix.group == 'controller'
         run: python3 scripts/timeline-preview-checks.py

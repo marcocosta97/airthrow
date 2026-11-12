@@ -78,6 +78,7 @@ final class PlaybackController: ObservableObject {
         let subtitle: SubtitlePreference?
         var audioProcessing = AudioProcessingOptions()
         var externalSubtitles: ExternalSubtitles? = nil
+        var recognizeImageSubtitles = false
         var resumePosition: Double? = nil
         var resumeDuration: Double? = nil
         var followsLive = true
@@ -98,6 +99,7 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var snapshot = PlaybackSnapshot()
     @Published private(set) var notice: String?
     @Published private(set) var externalSubtitles: ExternalSubtitles?
+    @Published private(set) var recognizeImageSubtitles = false
     @Published private(set) var pendingSeek: Double?
     @Published private(set) var httpLoginRequest: HTTPLoginRequest?
     /// Every imported M3U stays in the library. `iptvCatalog` is the selected one.
@@ -1357,12 +1359,17 @@ final class PlaybackController: ObservableObject {
     /// Enhancement cases encode their output resolution; output4K only chooses
     /// the next enhancement's resolution when requesting Original.
     func applyVideoOptions(sourceID: String?, enhancement: VideoEnhancement, output4K: Bool,
-                           upscaler: VideoUpscaler? = nil, audioProcessing: AudioProcessingOptions? = nil) throws {
+                           upscaler: VideoUpscaler? = nil, audioProcessing: AudioProcessingOptions? = nil,
+                           recognizeImageSubtitles: Bool? = nil) throws {
         try requireEnhancementAllowed(enhancement)
         let url = try requireDiscoveredSource()
         let target4K = enhancement.targetHeight.map { $0 == 2160 }
             ?? (output4K || requires4KOutput(for: sourceID))
         let processing = audioProcessing ?? self.audioProcessing
+        let recognizeImages = recognizeImageSubtitles ?? self.recognizeImageSubtitles
+        if recognizeImages, snapshot.isLive || selectedSource?.delivery == .hls {
+            throw AppFailure(.unsupportedOperation, "Image subtitle OCR requires finite file-based video.")
+        }
         if processing.isActive {
             let target: ResolvedSource?
             if sourceID == "automatic" {
@@ -1377,11 +1384,11 @@ final class PlaybackController: ObservableObject {
                 throw AppFailure(.unsupportedOperation, "Audio adjustments require file-based, on-demand video at Original quality.")
             }
         }
-        if sourceID == nil, processing != self.audioProcessing {
+        if sourceID == nil, processing != self.audioProcessing || recognizeImages != self.recognizeImageSubtitles {
             let pinned = selectedSource.flatMap { Self.candidate(presenting: $0, in: sourceCandidates) }?.id
             startLoad(url, preservingQueue: queue != nil, titleOverride: title, sourceChoice: sourceChoice,
                       changingSource: true, enhancement: enhancement, upscaler: upscaler ?? videoUpscaler,
-                      enhancementOutput4K: target4K, pinnedSourceID: pinned, audioProcessing: processing)
+                      enhancementOutput4K: target4K, pinnedSourceID: pinned, audioProcessing: processing, recognizeImageSubtitles: recognizeImages)
             return
         }
         if sourceID == nil {
@@ -1419,7 +1426,7 @@ final class PlaybackController: ObservableObject {
                   changingSource: true, enhancement: enhancement,
                   upscaler: upscaler ?? (follows ? SuperResolutionSupport.firstAvailable() : videoUpscaler),
                   followsUpscalerRanking: follows,
-                  enhancementOutput4K: target4K, audioProcessing: processing)
+                  enhancementOutput4K: target4K, audioProcessing: processing, recognizeImageSubtitles: recognizeImages)
     }
 
     /// A per-item enhancement: prepare this item's video on the Mac (upscale or
@@ -1627,6 +1634,7 @@ final class PlaybackController: ObservableObject {
                            enhancementOutput4K: Bool? = nil,
                            pinnedSourceID: String? = nil,
                            audioProcessing: AudioProcessingOptions? = nil,
+                           recognizeImageSubtitles: Bool? = nil,
                            preferences: LoadPreferences? = nil, recordHistory: Bool = false,
                            liveChannel: Bool? = nil) {
         let resumedPosition = changingSource && !snapshot.isLive
@@ -1648,6 +1656,8 @@ final class PlaybackController: ObservableObject {
                                                             ? subtitlePreference : nil)
         if let audioProcessing { preferences.audioProcessing = audioProcessing }
         else if changingSource || retry || fallback != nil { preferences.audioProcessing = self.audioProcessing }
+        if let recognizeImageSubtitles { preferences.recognizeImageSubtitles = recognizeImageSubtitles }
+        else if changingSource || retry || fallback != nil { preferences.recognizeImageSubtitles = self.recognizeImageSubtitles }
         if changingSource || retry || fallback != nil { preferences.externalSubtitles = externalSubtitles }
         if preferences.enhancement == .original { preferences.followsUpscalerRanking = false }
         if changingSource {
@@ -1696,6 +1706,7 @@ final class PlaybackController: ObservableObject {
         pendingResumePosition = preferences.resumePosition
         subtitlePreference = preferences.subtitle
         self.audioProcessing = preferences.audioProcessing
+        self.recognizeImageSubtitles = preferences.recognizeImageSubtitles
         externalSubtitles = preferences.externalSubtitles
         videoEnhancement = preferences.enhancement
         videoUpscaler = preferences.upscaler
@@ -1785,6 +1796,7 @@ final class PlaybackController: ObservableObject {
                 self.videoEnhancement = appliedEnhancement
                 if (sourceHeight ?? 0) > 1080 { self.enhancementOutput4K = true }
                 source = source.withAudioProcessing(preferences.audioProcessing)
+                    .withImageSubtitleRecognition(preferences.recognizeImageSubtitles)
                 if let subtitles = preferences.externalSubtitles {
                     guard !source.isLive else { throw AppFailure(.unsupportedOperation, "External subtitles are unavailable for live streams.") }
                     source = source.withExternalSubtitles(subtitles)
@@ -2837,6 +2849,7 @@ final class PlaybackController: ObservableObject {
         nativeSubtitleTitles = [:]
         subtitlePreference = nil
         audioProcessing = AudioProcessingOptions()
+        recognizeImageSubtitles = false
         externalSubtitles = nil
         changingSource = false
         sourceOptionsGeneration = UUID()
