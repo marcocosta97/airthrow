@@ -68,6 +68,7 @@ public struct ResolvedSource: Sendable {
     /// Per-load preparation hint, independent of presentation identity. Cached
     /// preparation warms this position without encoding all preceding chunks.
     public var preparationPosition: Double? = nil
+    public private(set) var externalSubtitles: ExternalSubtitles? = nil
     /// A concrete processing tier chosen by the selector. Nil means the tier is
     /// derived from `needsPreparation`; set it to request audio/video conversion.
     public private(set) var plannedPath: PlaybackPath?
@@ -123,6 +124,14 @@ public struct ResolvedSource: Sendable {
         result.videoKnownPresent = true
         result.isLive = isLive
         result.plannedPath = .remux
+        return result
+    }
+
+    public func withExternalSubtitles(_ subtitles: ExternalSubtitles) -> ResolvedSource {
+        var result = self
+        result.externalSubtitles = subtitles
+        result.needsPreparation = true
+        if result.playbackPath == .direct { result.plannedPath = .remux }
         return result
     }
 

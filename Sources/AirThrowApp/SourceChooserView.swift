@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 #if SWIFT_PACKAGE
 import AirThrowCore
 #endif
@@ -208,6 +209,22 @@ struct VideoMenuView: View {
                     }
                     Divider()
                 }
+                if controller.canAddExternalSubtitles {
+                    Button(controller.externalSubtitles == nil ? "Add Subtitles…" : "Replace Subtitles…") {
+                        chooseExternalSubtitles()
+                    }
+                    .controlSize(.small)
+                    if controller.externalSubtitles != nil {
+                        Button("Remove External Subtitles") {
+                            Task {
+                                do { try await controller.setExternalSubtitles(nil) }
+                                catch { controller.displayError(error) }
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                    Divider()
+                }
                 if let height = status.reportedVideoHeight {
                     Text("Player reports \(height)p").font(.caption).foregroundStyle(.secondary)
                 } else if videoOptions.count > 1 {
@@ -316,6 +333,27 @@ struct VideoMenuView: View {
     private func chooseAudio(_ id: String) {
         guard id != audioSelection else { return }
         controller.perform { try controller.selectAudio(id) }
+    }
+
+    private func chooseExternalSubtitles() {
+        showingOptions = false
+        let panel = NSOpenPanel()
+        panel.title = "Choose Subtitles"
+        panel.prompt = "Add"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowsOtherFileTypes = false
+        panel.allowedContentTypes = ["srt", "vtt"].compactMap { UTType(filenameExtension: $0) }
+        let completion: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let file = panel.url else { return }
+            Task {
+                do { try await controller.setExternalSubtitles(file) }
+                catch { controller.displayError(error) }
+            }
+        }
+        if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: completion) }
+        else { panel.begin(completionHandler: completion) }
     }
 
     private func chooseSubtitle(_ id: String) {

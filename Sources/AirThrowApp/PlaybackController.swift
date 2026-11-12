@@ -76,6 +76,7 @@ final class PlaybackController: ObservableObject {
         /// changes, without turning it into an explicit source choice in status.
         let pinnedSourceID: String?
         let subtitle: SubtitlePreference?
+        var externalSubtitles: ExternalSubtitles? = nil
         var resumePosition: Double? = nil
         var resumeDuration: Double? = nil
         var followsLive = true
@@ -95,6 +96,7 @@ final class PlaybackController: ObservableObject {
     let player: AVPlayer
     @Published private(set) var snapshot = PlaybackSnapshot()
     @Published private(set) var notice: String?
+    @Published private(set) var externalSubtitles: ExternalSubtitles?
     @Published private(set) var pendingSeek: Double?
     @Published private(set) var httpLoginRequest: HTTPLoginRequest?
     /// Every imported M3U stays in the library. `iptvCatalog` is the selected one.
@@ -329,6 +331,7 @@ final class PlaybackController: ObservableObject {
     private var nativeAudioGroup: AVMediaSelectionGroup?
     private var nativeAudioTitles: [Int: String] = [:]
     private var nativeSubtitleGroup: AVMediaSelectionGroup?
+    private var nativeSubtitleTitles: [Int: String] = [:]
     private var subtitlePreference: SubtitlePreference?
     private var changingSource = false
     private var sourceOptionsGeneration = UUID()
@@ -1152,6 +1155,37 @@ final class PlaybackController: ObservableObject {
         }
     }
 
+    var canAddExternalSubtitles: Bool {
+        guard let originalSourceURL, originalSourceURL.isFileURL || originalSourceURL.scheme == "airthrow-share",
+              !loadInProgress, !snapshot.isLive, selectedSource?.isLive != true else { return false }
+        if externalSubtitles != nil { return true }
+        guard let duration = snapshot.duration, duration.isFinite, duration > 0 else { return false }
+        return true
+    }
+
+    func setExternalSubtitles(_ file: URL?) async throws {
+        guard canAddExternalSubtitles, let url = originalSourceURL else {
+            throw AppFailure(.unsupportedOperation, "External subtitles are available for a loaded on-demand local or network-share video.")
+        }
+        if file != nil, videoEnhancement != .original {
+            throw AppFailure(.unsupportedOperation, "Choose Original video before adding external subtitles.")
+        }
+        let currentGeneration = generation
+        let subtitles: ExternalSubtitles?
+        if let file {
+            subtitles = try await Task.detached(priority: .userInitiated) { try ExternalSubtitles(file: file) }.value
+        } else { subtitles = nil }
+        try Task.checkCancellation()
+        guard generation == currentGeneration else {
+            throw AppFailure(.invalidRequest, "The video changed while loading subtitles. Add them to the current video again.")
+        }
+        externalSubtitles = subtitles
+        subtitlePreference = subtitles.map { .track(language: nil, name: $0.name) }
+        startLoad(url, preservingQueue: queue != nil, titleOverride: title, sourceChoice: sourceChoice,
+                  changingSource: true, enhancement: videoEnhancement,
+                  enhancementOutput4K: enhancementOutput4K)
+    }
+
     /// Select an AVFoundation legible option on the installed item. The
     /// receiver keeps its native subtitle rendering and can change this group
     /// independently; no video conversion or local overlay is involved.
@@ -1176,7 +1210,7 @@ final class PlaybackController: ObservableObject {
                 throw AppFailure(.unsupportedOperation, "This subtitle option is unavailable with the current audio. Choose another option.")
             }
             item.select(option, in: group)
-            subtitlePreference = .track(language: option.locale?.identifier, name: option.displayName)
+            subtitlePreference = .track(language: option.locale?.identifier, name: nativeSubtitleTitles[index] ?? option.displayName)
         }
         refresh()
     }
@@ -1255,6 +1289,9 @@ final class PlaybackController: ObservableObject {
     /// closed. A new choice may replace an in-flight load after source discovery.
     /// `.original` restores the untouched source.
     private func requireEnhancementAllowed(_ enhancement: VideoEnhancement) throws {
+        guard enhancement == .original || externalSubtitles == nil else {
+            throw AppFailure(.unsupportedOperation, "Remove external subtitles before changing video enhancement.")
+        }
         guard enhancement == .original || allowVideoConversion else {
             throw AppFailure(.unsupportedOperation, "Turn off Avoid video re-encoding in Settings to use Upscale or Clean up & upscale.")
         }
@@ -1472,6 +1509,7 @@ final class PlaybackController: ObservableObject {
                                                          pinnedSourceID: pinnedSourceID,
                                                          subtitle: changingSource || retry || fallback != nil
                                                             ? subtitlePreference : nil)
+        if changingSource || retry || fallback != nil { preferences.externalSubtitles = externalSubtitles }
         if preferences.enhancement == .original { preferences.followsUpscalerRanking = false }
         if changingSource {
             preferences.resumePosition = resumedPosition
@@ -1518,6 +1556,7 @@ final class PlaybackController: ObservableObject {
         loadPreferences = preferences
         pendingResumePosition = preferences.resumePosition
         subtitlePreference = preferences.subtitle
+        externalSubtitles = preferences.externalSubtitles
         videoEnhancement = preferences.enhancement
         videoUpscaler = preferences.upscaler
         self.followsUpscalerRanking = preferences.followsUpscalerRanking
@@ -1605,6 +1644,10 @@ final class PlaybackController: ObservableObject {
                 }
                 self.videoEnhancement = appliedEnhancement
                 if (sourceHeight ?? 0) > 1080 { self.enhancementOutput4K = true }
+                if let subtitles = preferences.externalSubtitles {
+                    guard !source.isLive else { throw AppFailure(.unsupportedOperation, "External subtitles are unavailable for live streams.") }
+                    source = source.withExternalSubtitles(subtitles)
+                }
                 source.preparationPosition = preferences.resumePosition
                 if let variant = source.hlsVariant {
                     let relay = try await HTTPMediaRelay.start(source: source.url, variant: variant)
@@ -1759,6 +1802,17 @@ final class PlaybackController: ObservableObject {
                 self.nativeAudioTitles = audioTitles
                 self.selectedNativeAudioID = nil
                 self.nativeSubtitleGroup = legibleGroup?.options.isEmpty == false ? legibleGroup : nil
+                var subtitleTitles: [Int: String] = [:]
+                if let legibleGroup {
+                    for (index, option) in legibleGroup.options.enumerated() {
+                        if let title = option.commonMetadata.first(where: { $0.commonKey == .commonKeyTitle }),
+                           let name = try? await title.load(.stringValue), name.count <= 100 {
+                            subtitleTitles[index] = name
+                        }
+                    }
+                }
+                guard !Task.isCancelled, self.generation == id else { return }
+                self.nativeSubtitleTitles = subtitleTitles
                 if source.delivery == .hls, source.playbackPath == .direct,
                    let group = audibleGroup, !source.hlsAudioOptions.isEmpty {
                     // YouTube can mark both the original and a dub DEFAULT=NO.
@@ -1781,9 +1835,10 @@ final class PlaybackController: ObservableObject {
                     case .off:
                         if group.allowsEmptySelection { item.select(nil, in: group) }
                     case .track(let language, let name):
-                        let matching = group.options.first { option in
-                            option.locale?.identifier == language && option.displayName == name
-                        } ?? group.options.first { option in
+                        let matching = group.options.enumerated().first { index, option in
+                            (language == nil || option.locale?.identifier == language)
+                                && (option.displayName == name || subtitleTitles[index] == name)
+                        }?.element ?? group.options.first { option in
                             option.locale?.identifier == language && language != nil
                         }
                         if let matching { item.select(matching, in: group) }
@@ -2630,7 +2685,9 @@ final class PlaybackController: ObservableObject {
         nativeAudioGroup = nil
         nativeAudioTitles = [:]
         nativeSubtitleGroup = nil
+        nativeSubtitleTitles = [:]
         subtitlePreference = nil
+        externalSubtitles = nil
         changingSource = false
         sourceOptionsGeneration = UUID()
         actualPlaybackPath = nil
@@ -3024,7 +3081,7 @@ final class PlaybackController: ObservableObject {
             }
             options += group.options.enumerated().compactMap { index, option -> SubtitleOptionSnapshot? in
                 guard selectable.contains(option) else { return nil }
-                let name = option.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = (nativeSubtitleTitles[index] ?? option.displayName).trimmingCharacters(in: .whitespacesAndNewlines)
                 let label = name.isEmpty || name.count > 80 || name.contains("://")
                     ? "Subtitle \(index + 1)" : name
                 return SubtitleOptionSnapshot(id: prefix + String(index), label: label)
@@ -3373,7 +3430,8 @@ final class PlaybackController: ObservableObject {
         }
         if let group = nativeSubtitleGroup {
             if let option = item.currentMediaSelection.selectedMediaOption(in: group) {
-                subtitlePreference = .track(language: option.locale?.identifier, name: option.displayName)
+                let title = group.options.firstIndex(of: option).flatMap { nativeSubtitleTitles[$0] }
+                subtitlePreference = .track(language: option.locale?.identifier, name: title ?? option.displayName)
             } else if group.allowsEmptySelection { subtitlePreference = .off }
         }
     }

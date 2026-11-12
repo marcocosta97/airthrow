@@ -424,7 +424,7 @@ public final class MediaHTTPServer {
 
     /// Audio rendition playlists published next to a Dolby master playlist.
     nonisolated static func isRenditionPlaylist(_ name: String) -> Bool {
-        ["stream_0.m3u8", "stream_1.m3u8", "stream_2.m3u8", "audio0.m3u8"].contains(name)
+        ["stream_0.m3u8", "stream_1.m3u8", "stream_2.m3u8", "audio0.m3u8", "external.m3u8"].contains(name)
             || (0..<8).contains { name == "subtitle\($0).m3u8" }
     }
 
@@ -432,7 +432,7 @@ public final class MediaHTTPServer {
         guard let dash = name.firstIndex(of: "-") else { return false }
         let prefix = String(name[..<dash]), suffix = String(name[name.index(after: dash)...])
         if prefix == "audio0" { return isSegmentName(suffix) || isInitName(suffix) }
-        guard (0..<8).contains(where: { prefix == "subtitle\($0)" }), suffix.hasSuffix(".vtt") else { return false }
+        guard (prefix == "external" || (0..<8).contains(where: { prefix == "subtitle\($0)" })), suffix.hasSuffix(".vtt") else { return false }
         return isSegmentName(String(suffix.dropLast(4)) + ".ts")
     }
 

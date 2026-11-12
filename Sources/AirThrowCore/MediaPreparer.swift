@@ -740,8 +740,16 @@ public struct MediaPreparer: Sendable {
             let indexedSubtitleContainers = subtitleInputs.allSatisfy {
                 ($0.input == 0 ? videoInput : audioInput).format.format_name == "matroska,webm"
             }
+            let incrementalText = !source.isLive && !subtitleInputs.isEmpty && indexedSubtitleContainers
+                && !preferences.retainAll && mode == .progressiveHLS
+            let externalSubtitles = source.externalSubtitles
+            if externalSubtitles != nil && source.isLive {
+                throw AppFailure(.unsupportedOperation, "External subtitles are unavailable for live streams.")
+            }
+            if externalSubtitles != nil && preferences.retainAll { mode = .completeFile }
             if !source.isLive && !subtitleInputs.isEmpty
-                && (!preferences.remuxCache || preferences.retainAll || !indexedSubtitleContainers) { mode = .completeFile }
+                && (!incrementalText || !indexedSubtitleContainers) { mode = .completeFile }
+            let useRemuxCache = preferences.remuxCache || incrementalText || externalSubtitles != nil
             let subtitleTracks = source.isLive ? [] : Array(subtitleInputs.prefix(8))
             let videoForProcessing = videoInput.streams.first(where: { $0.copyableVideo })
                 ?? videoInput.streams.first(where: { $0.convertibleVideo })
@@ -773,6 +781,9 @@ public struct MediaPreparer: Sendable {
             }
             let usesAppleProcessing = source.upscaler.isAI && source.enhancement != .original
                 || source.enhancement.cleansUp && noiseReduction != .ffmpeg
+            if usesAppleProcessing && externalSubtitles != nil {
+                throw AppFailure(.unsupportedOperation, "External subtitles currently need Original video or FFmpeg enhancement. Choose Original and add the subtitles again.")
+            }
             if usesAppleProcessing && (preferences.aiBeforePlayback || !subtitleInputs.isEmpty) { mode = .completeFile }
             // The inspect step copies HDR10/HLG and compatible Dolby Vision Main
             // 10 video unmodified at Original quality; it rejects encrypted,
@@ -804,7 +815,7 @@ public struct MediaPreparer: Sendable {
             if bounded, let audio = source.audio { bounded = try await Self.supportsRandomAccess(audio.url, headers: audio.headers) }
             var remuxTimeline: RemuxTimeline?
             var remuxIndexFailure: RemuxIndexFailure?
-            if mode == .progressiveHLS, !source.isLive, !preferences.retainAll, preferences.remuxCache,
+            if mode == .progressiveHLS, !source.isLive, !preferences.retainAll, useRemuxCache,
                plan.videoAction == .copy,
                ["h264", "hevc"].contains(plan.video.codec_name ?? ""),
                ["mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"].contains(videoInput.format.format_name ?? "") {
@@ -855,7 +866,7 @@ public struct MediaPreparer: Sendable {
             }
             bounded = bounded || remuxTimeline != nil
             if plan.stereoFallback != nil && remuxTimeline == nil { bounded = false }
-            if !subtitleTracks.isEmpty && mode == .progressiveHLS && !bounded {
+            if (!subtitleTracks.isEmpty || externalSubtitles != nil) && mode == .progressiveHLS && !bounded {
                 let reason = remuxIndexFailure?.message ?? "Incremental remux does not support this container's seek layout."
                 throw AppFailure(.unsupportedOperation, reason + " No complete-file preparation was started.")
             }
@@ -884,6 +895,11 @@ public struct MediaPreparer: Sendable {
                 throw PreparationFailure.diskSpace
             }
             let output = workspace.directory.appendingPathComponent("media.mp4")
+            let externalSubtitleFile = externalSubtitles.map { _ in workspace.directory.appendingPathComponent("external.vtt") }
+            if let externalSubtitles, let externalSubtitleFile, mode == .completeFile {
+                try externalSubtitles.webVTT.write(to: externalSubtitleFile, options: .atomic)
+                try workspace.checkSize(maximumBytes)
+            }
             let temporalCleanup = source.enhancement.cleansUp && noiseReduction == .appleTemporal
             if temporalCleanup, let reason = TemporalNoiseFilterSupport.unavailableReason {
                 throw AppFailure(.unsupportedOperation, reason)
@@ -933,22 +949,31 @@ public struct MediaPreparer: Sendable {
                 if separateDecodedAudio {
                     arguments += try Self.inputArguments(url: source.url, headers: source.headers, hls: allowHLSInput)
                 }
+                if let externalSubtitleFile, mode == .completeFile {
+                    arguments += ["-i", externalSubtitleFile.path]
+                }
                 arguments += ["-map", "0:\(plan.video.index)"]
                     + (separateDecodedAudio ? ["-map", "1:\(plan.audio.index)"] : Self.audioMaps(plan))
                 if mode == .completeFile {
                     for subtitle in subtitleTracks {
                         arguments += ["-map", "\(subtitle.input):\(subtitle.stream.index)"]
                     }
+                    if externalSubtitleFile != nil {
+                        arguments += ["-map", "\(source.audio == nil ? 1 : 2):s:0"]
+                    }
                 }
                 arguments += Self.videoArguments(stream: plan.video, action: plan.videoAction,
                                                  encoder: encoder, enhancement: plan.enhancement,
                                                  hardwareFrames: accelerate)
                     + Self.audioCodecArguments(plan: plan, action: precise ? .convert : plan.audioAction)
-                if mode == .completeFile && !subtitleTracks.isEmpty {
+                if mode == .completeFile && (!subtitleTracks.isEmpty || externalSubtitles != nil) {
                     arguments += ["-c:s", "mov_text"]
                 }
                 arguments += ["-map_metadata", "-1", "-map_chapters", "-1", "-dn"]
                 if mode == .completeFile {
+                    if let externalSubtitles {
+                        arguments += ["-metadata:s:s:\(subtitleTracks.count)", "title=\(externalSubtitles.name)"]
+                    }
                     for (index, subtitle) in subtitleTracks.enumerated() {
                         // Suppressing global source metadata also suppresses
                         // automatic language tags. Restore only bounded track
@@ -985,7 +1010,7 @@ public struct MediaPreparer: Sendable {
                         if let failure = error as? PreparationFailure {
                             canFallBack = [.failed, .unsupported, .stalled].contains(failure)
                         } else if case ResolutionFailure.failed = error { canFallBack = true }
-                        guard remuxTimeline != nil, canFallBack, subtitleTracks.isEmpty, plan.audioAction == .copy, plan.stereoFallback == nil else { throw error }
+                        guard remuxTimeline != nil, canFallBack, subtitleTracks.isEmpty, externalSubtitles == nil, plan.audioAction == .copy, plan.stereoFallback == nil else { throw error }
                         try Task.checkCancellation()
                         try validateSequentialCopySize()
                     }
@@ -1042,7 +1067,7 @@ public struct MediaPreparer: Sendable {
                 let verified = try await probe(output, headers: [:], executable: ffprobe, local: true)
                 try Self.validateConverted(verified, plan: plan)
                 let duration = try verified.finiteDuration
-                let expectedSubtitles = subtitleTracks.count
+                let expectedSubtitles = subtitleTracks.count + (externalSubtitles == nil ? 0 : 1)
                 let expectedAudio = plan.stereoFallback == nil ? 1 : 2
                 guard verified.streams.count == 1 + expectedAudio + expectedSubtitles,
                       verified.streams.contains(where: {
@@ -1407,10 +1432,14 @@ public struct MediaPreparer: Sendable {
         }
         let trace = PreparationTrace.current
         let indexedSubtitles = subtitleSources
+        let externalSubtitles = source?.externalSubtitles
         let continuousRenditions = !subtitles.isEmpty || plan.stereoFallback != nil
             || ["h264", "hevc"].contains(plan.video.codec_name ?? "")
         var renditions = subtitles.enumerated().map { index, subtitle in
             CachedHLS.Rendition(prefix: "subtitle\(index)", label: subtitle.stream.tags?.title ?? subtitle.stream.tags?.language ?? "Subtitles \(index + 1)", language: subtitle.stream.tags?.language, subtitle: true)
+        }
+        if let externalSubtitles {
+            renditions.append(.init(prefix: "external", label: externalSubtitles.name, language: nil, subtitle: true))
         }
         if plan.stereoFallback != nil {
             renditions.append(.init(prefix: "audio0", label: "AAC Stereo", language: plan.audio.tags?.language, subtitle: false))
@@ -1593,6 +1622,10 @@ public struct MediaPreparer: Sendable {
                 let stamp = String(format: "%02lld:%02lld:%02lld.%03lld", millis / 3_600_000, millis / 60_000 % 60, millis / 1000 % 60, millis % 1000)
                 let mapped = "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:\(stamp),MPEGTS:\(Int64((videoPTS * 90_000).rounded()))\n" + text.dropFirst(7)
                 try Data(mapped.utf8).write(to: output, options: .atomic)
+            }
+            if let externalSubtitles {
+                try externalSubtitles.segment(start: start, end: start + length, mediaTimestamp: videoPTS)
+                    .write(to: directory.appendingPathComponent(String(format: "external-segment%06d.vtt", index)), options: .atomic)
             }
             // CachedHLS prunes released chunks before checking the shared quota.
             return inspected
