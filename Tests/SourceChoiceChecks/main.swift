@@ -161,6 +161,7 @@ struct SourceChoiceChecks {
                                                       needsDelivery: true))
         }
 
+        try await audioAdjustmentTargetPreflight(videoURL: audioURL)
         try await automaticPrefersNative(website: website, remux: remux1080, native: native720)
         try await explicitChoiceReResolves(website: website, high: native1080, low: native720)
         try await expiredIDsRejected(website: website, high: native1080, low: native720)
@@ -1200,4 +1201,31 @@ struct SourceChoiceChecks {
         print("PASS automatic fallback upgrades to the best remux presentation and stays bounded")
         await controller.shutdownAndWait()
     }
+    static func audioAdjustmentTargetPreflight(videoURL: URL) async throws {
+        let file = MediaCandidate(source: ResolvedSource(url: videoURL, delivery: .file), id: "audio-file", height: 1080)
+        let hls = MediaCandidate(source: ResolvedSource(url: videoURL, delivery: .hls), id: "audio-hls", height: 720)
+        let name = "AirThrow.AudioTargetChecks." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let controller = PlaybackController(showReceiverWaitingScreen: false,
+            resolveCandidates: { _ in [file, hls] }, historyStore: MediaHistoryStore(defaults: nil),
+            allowVideoConversion: false, preferQuality: false, playbackDefaults: defaults,
+            xtreamCatalogDefaults: defaults, integratesWithSystemPlayback: false)
+        try controller.load(videoURL.absoluteString)
+        let state = try await settle(controller)
+        guard let target = state.sources?.first(where: { $0.quality.hasPrefix("720p") }) else {
+            throw NSError(domain: "SourceChoiceChecks", code: 61,
+                          userInfo: [NSLocalizedDescriptionKey: "HLS fixture choice was not exposed"])
+        }
+        let item = controller.player.currentItem
+        try failure(.unsupportedOperation) {
+            try controller.applyVideoOptions(sourceID: target.id, enhancement: .original, output4K: false,
+                                             audioProcessing: .init(nightMode: true))
+        }
+        try check(controller.player.currentItem === item && !controller.audioProcessing.isActive,
+                  "Rejected target audio adjustment interrupted current playback")
+        await controller.shutdownAndWait()
+        print("PASS audio adjustments validate target presentation before replacing current playback")
+    }
+
 }

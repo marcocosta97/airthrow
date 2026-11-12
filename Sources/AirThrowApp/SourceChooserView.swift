@@ -17,6 +17,8 @@ struct VideoMenuView: View {
     @SwiftUI.State private var draftVideo = "automatic"
     @SwiftUI.State private var draftAction: EnhancementAction = .original
     @SwiftUI.State private var draftOutput4K = false
+    @SwiftUI.State private var draftAudioDelay = 0.0
+    @SwiftUI.State private var draftNightMode = false
     @SwiftUI.State private var draftSourceIDs: [String] = []
     private var status: PlaybackSnapshot { controller.snapshot }
     private var sources: [SourceOptionSnapshot] { status.sources ?? [] }
@@ -87,7 +89,12 @@ struct VideoMenuView: View {
     private var hasChanges: Bool {
         draftVideo != videoSelection || draftAction != enhancementAction
             || (draftAction != .original && draftOutput4K != controller.enhancementOutput4K)
+            || draftProcessing != controller.audioProcessing
     }
+    private var draftProcessing: AudioProcessingOptions {
+        AudioProcessingOptions(delaySeconds: draftAudioDelay, nightMode: draftNightMode)
+    }
+
     private var outputHelp: String {
         if isLive { return "Enhancement is available only for on-demand video." }
         if draftAction == .original { return "Choose an enhancement to change the output resolution." }
@@ -209,6 +216,19 @@ struct VideoMenuView: View {
                     }
                     Divider()
                 }
+                Text("Audio adjustments").font(.subheadline.weight(.medium))
+                Stepper(value: $draftAudioDelay, in: -3...3, step: 0.05) {
+                    Text("Delay: " + String(format: "%+.2f s", draftAudioDelay)).font(.caption.monospacedDigit())
+                }
+                .disabled(isLive || draftAction != .original)
+                .help("Positive values play audio later; negative values play it earlier.")
+                Toggle("Night mode", isOn: $draftNightMode)
+                    .toggleStyle(.checkbox)
+                    .disabled(isLive || draftAction != .original)
+                Text("File-based video at Original quality. Prepares the whole file and re-encodes audio; positive delay plays audio later.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Divider()
                 if controller.canAddExternalSubtitles {
                     Button(controller.externalSubtitles == nil ? "Add Subtitles…" : "Replace Subtitles…") {
                         chooseExternalSubtitles()
@@ -247,7 +267,7 @@ struct VideoMenuView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .disabled(!mediaReady || isLive)
+                .disabled(!mediaReady || isLive || draftProcessing.isActive)
                 if draftAction != .original && !cleanupOnly {
                     Text("Upscaling follows the model order in Settings. If a model cannot process this video, the next one is used.")
                         .font(.caption)
@@ -315,6 +335,8 @@ struct VideoMenuView: View {
         draftVideo = videoSelection
         draftAction = enhancementAction
         draftOutput4K = controller.enhancementOutput4K
+        draftAudioDelay = controller.audioProcessing.delaySeconds
+        draftNightMode = controller.audioProcessing.nightMode
         draftSourceIDs = sources.map(\.id)
     }
 
@@ -326,7 +348,7 @@ struct VideoMenuView: View {
             try controller.applyVideoOptions(
                 sourceID: draftVideo == videoSelection ? nil : draftVideo,
                 enhancement: draftAction.enhancement(output4K: draftOutput4K),
-                output4K: draftOutput4K)
+                output4K: draftOutput4K, audioProcessing: draftProcessing)
         }
     }
 
@@ -345,10 +367,11 @@ struct VideoMenuView: View {
         panel.allowsMultipleSelection = false
         panel.allowsOtherFileTypes = false
         panel.allowedContentTypes = ["srt", "vtt"].compactMap { UTType(filenameExtension: $0) }
+        let session = controller.subtitleImportSessionID
         let completion: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let file = panel.url else { return }
             Task {
-                do { try await controller.setExternalSubtitles(file) }
+                do { try await controller.setExternalSubtitles(file, forSession: session) }
                 catch { controller.displayError(error) }
             }
         }

@@ -65,6 +65,7 @@ public struct ResolvedSource: Sendable {
     /// When set, preparation walks the saved model ranking instead of keeping
     /// `upscaler`. An explicit request, including the CLI, leaves this false.
     public private(set) var followsUpscalerRanking: Bool
+    public private(set) var audioProcessing = AudioProcessingOptions()
     /// Per-load preparation hint, independent of presentation identity. Cached
     /// preparation warms this position without encoding all preceding chunks.
     public var preparationPosition: Double? = nil
@@ -73,7 +74,7 @@ public struct ResolvedSource: Sendable {
     /// derived from `needsPreparation`; set it to request audio/video conversion.
     public private(set) var plannedPath: PlaybackPath?
     public var playbackPath: PlaybackPath { plannedPath ?? (needsPreparation ? .remux : .direct) }
-    public var needsPreparationPipeline: Bool { needsPreparation || needsDelivery }
+    public var needsPreparationPipeline: Bool { needsPreparation || needsDelivery || audioProcessing.isActive }
     public init(url: URL, title: String? = nil, headers: [String: String] = [:], audio: MediaTrack? = nil,
                 hlsAudioOptions: [HLSAudioOption] = [], hlsVariant: HLSVariantSelection? = nil,
                 needsPreparation: Bool = false, needsDelivery: Bool = false, delivery: MediaDelivery = .unknown,
@@ -97,8 +98,17 @@ public struct ResolvedSource: Sendable {
         self.plannedPath = plannedPath
     }
 
-    /// Copy the same presentation with a different conversion preference. The
-    /// planned path and every delivery flag are preserved.
+    public func withAudioProcessing(_ options: AudioProcessingOptions) -> ResolvedSource {
+        var result = self
+        result.audioProcessing = options
+        if options.isActive {
+            result.needsPreparation = true
+            if result.plannedPath != .videoConversion { result.plannedPath = .audioConversion }
+        }
+        return result
+    }
+
+    /// Copy the presentation while preserving its delivery flags and planned path.
     public func withConversionPolicy(_ policy: ConversionPolicy) -> ResolvedSource {
         var result = self
         result.conversionPolicy = policy

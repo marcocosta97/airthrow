@@ -12,10 +12,10 @@ struct ExternalSubtitleChecks {
         do { try await run() }
         catch { print("FAIL external subtitles: \(error)"); exit(1) }
     }
-    static func waitUntil(_ predicate: @MainActor () -> Bool) async throws {
+    static func waitUntil(line: Int = #line, _ predicate: @MainActor () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(25)
         while !predicate(), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
-        try check(predicate(), "Controller subtitle transition timed out")
+        try check(predicate(), "Controller subtitle transition timed out at line \(line)")
     }
     static func run() async throws {
         let srt = "1\r\n00:00:02,000 --> 00:00:08,000\r\nAcross a boundary\r\n\r\n2\r\n00:00:06,000 --> 00:00:07,000\r\nOverlapping cue\r\n"
@@ -120,8 +120,26 @@ struct ExternalSubtitleChecks {
                   "Removing captions lost position or paused intent")
         try await controller.setExternalSubtitles(directory.appendingPathComponent("captions.srt"))
         try await waitUntil { controller.snapshot.subtitleOptions?.count ?? 0 > 1 }
+        controller.pause()
+        try controller.applyVideoOptions(sourceID: nil, enhancement: .original, output4K: false,
+                                         audioProcessing: .init(delaySeconds: 0.1, nightMode: true))
+        try await waitUntil { (controller.canAddExternalSubtitles && controller.snapshot.state != .loading) || controller.snapshot.state == .failed }
+        try check(controller.snapshot.state != .failed, "Audio/subtitle replacement failed: \(controller.snapshot.errorReason?.rawValue ?? "unknown")")
+        try check(controller.audioProcessing.isActive && player.rate == 0 && player.currentTime().seconds >= 3,
+                  "Audio adjustment lost the source position or paused intent")
+        let importSession = controller.subtitleImportSessionID
         try controller.load(directory.appendingPathComponent("video.mp4").path)
-        try check(controller.externalSubtitles == nil, "A new video retained an old external track")
+        try check(controller.externalSubtitles == nil && !controller.audioProcessing.isActive,
+                  "A new video retained old per-video adjustments")
+        try await waitUntil { controller.canAddExternalSubtitles }
+        let replacementItem = player.currentItem
+        do {
+            try await controller.setExternalSubtitles(directory.appendingPathComponent("captions.srt"), forSession: importSession)
+            try check(false, "Stale subtitle picker attached captions to replacement video")
+        } catch let failure as AppFailure {
+            try check(failure.code == .invalidRequest && controller.externalSubtitles == nil && player.currentItem === replacementItem,
+                      "Stale subtitle picker disturbed replacement playback")
+        }
         await controller.shutdownAndWait()
         print("PASS controller add/remove, persistent player, resume/paused intent and replacement reset (headless)")
     }

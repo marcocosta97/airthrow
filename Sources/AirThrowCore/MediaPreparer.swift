@@ -688,6 +688,13 @@ public struct MediaPreparer: Sendable {
         // that need the finalized file before handoff.
         var mode = mode ?? (environment["AIRTHROW_PREPARATION_MODE"] == "complete-file" ? .completeFile : .progressiveHLS)
         try Task.checkCancellation()
+        if source.audioProcessing.isActive {
+            guard !source.isLive, source.enhancement == .original else {
+                throw AppFailure(.unsupportedOperation, "Audio adjustments require on-demand video at Original quality.")
+            }
+            // A delay is applied once on a continuous sample clock, never once per chunk.
+            mode = .completeFile
+        }
         guard source.enhancement == .original || !source.isLive else { throw PreparationFailure.unsupported }
         // Resolve a LAN address before downloading. Loopback requires an explicit test override.
         let host = try environment["AIRTHROW_MEDIA_HOST"] ?? MediaHTTPServer.localAddress()
@@ -725,6 +732,9 @@ public struct MediaPreparer: Sendable {
             PreparationTrace.mark(.sourceProbe)
             let videoInput = try await probe(source.url, headers: source.headers, executable: ffprobe,
                                              hls: allowHLSInput)
+            if source.audioProcessing.isActive, videoInput.format.format_name == "hls" {
+                throw AppFailure(.unsupportedOperation, "Audio adjustments require file-based video. HLS streams are not supported.")
+            }
             let audioInput: Probe
             if let audio = source.audio {
                 PreparationTrace.mark(.audioProbe)
@@ -796,7 +806,8 @@ public struct MediaPreparer: Sendable {
             let plan = try Self.plan(videoInput: videoInput, audioInput: audioInput,
                                      separateAudio: source.audio != nil, policy: source.conversionPolicy,
                                      enhancement: source.enhancement, appleProcessing: usesAppleProcessing,
-                                     preserveSurround: !usesAppleProcessing,
+                                     preserveSurround: !usesAppleProcessing && !source.audioProcessing.isActive,
+                                     forceAudioConversion: source.audioProcessing.isActive,
                                      losslessAudio: preferences.audioMode == .lossless)
             if plan.losslessAudio {
                 guard !source.isLive, plan.videoAction == .copy, !usesAppleProcessing else {
@@ -974,6 +985,11 @@ public struct MediaPreparer: Sendable {
                                                  encoder: encoder, enhancement: plan.enhancement,
                                                  hardwareFrames: accelerate)
                     + Self.audioCodecArguments(plan: plan, action: precise ? .convert : plan.audioAction)
+                if source.audioProcessing.isActive, let duration = videoDuration {
+                    let audioStart = Double(plan.audio.start_time ?? audioInput.format.start_time ?? "") ?? 0
+                    let videoStart = Double(plan.video.start_time ?? "") ?? 0
+                    arguments += ["-af", source.audioProcessing.filter(relativeStart: audioStart - videoStart, duration: duration)]
+                }
                 if mode == .completeFile && (!subtitleTracks.isEmpty || externalSubtitles != nil) {
                     arguments += ["-c:s", "mov_text"]
                 }
@@ -1090,7 +1106,7 @@ public struct MediaPreparer: Sendable {
                 let server = try await MediaHTTPServer.start(file: output, host: host)
                 do { try Task.checkCancellation() }
                 catch { await server.stop(); throw error }
-                return await PreparedMedia(server: server, workspace: workspace, playbackPath: plan.path,
+                return await PreparedMedia(server: server, workspace: workspace, sourceDuration: duration, playbackPath: plan.path,
                                            videoHeight: verified.streams.first(where: { $0.codec_type == "video" })?.height,
                                            videoFrameRate: verified.streams.first(where: { $0.codec_type == "video" })?.frameRate)
             }
@@ -2195,7 +2211,7 @@ public struct MediaPreparer: Sendable {
     private static func plan(videoInput: Probe, audioInput: Probe, separateAudio: Bool,
                              policy: ConversionPolicy, enhancement: VideoEnhancement,
                              appleProcessing: Bool = false, preserveSurround: Bool = true,
-                             losslessAudio: Bool = false) throws -> PreparationPlan {
+                             forceAudioConversion: Bool = false, losslessAudio: Bool = false) throws -> PreparationPlan {
         // A Dolby Vision enhancement layer muxed as its own track (profile 7
         // dual-track files) is never a candidate: it has no base layer of its
         // own and isn't a displayable picture.
@@ -2210,7 +2226,8 @@ public struct MediaPreparer: Sendable {
         let audioAction: TrackAction
         let stereoFallback: Stream?
         let stereoFallbackAction: TrackAction?
-        let lossless = losslessAudio ? audioInput.streams.first(where: { $0.losslessAudioCandidate }) : nil
+        let lossless = losslessAudio ? audioInput.streams.first(where: { $0.losslessAudioCandidate
+            || (forceAudioConversion && $0.convertibleAudio && (Int($0.bits_per_raw_sample ?? "") ?? 24) <= 24) }) : nil
         if losslessAudio, lossless == nil, aac == nil, !(preserveSurround && dolby != nil) {
             throw AppFailure(.unsupportedOperation, "This audio format cannot be preserved as lossless FLAC. Choose Compatible audio to use AAC stereo.")
         }
@@ -2229,13 +2246,13 @@ public struct MediaPreparer: Sendable {
             }
         } else if let lossless {
             audio = lossless
-            audioAction = lossless.codec_name == "flac" ? .copy : .convert
+            audioAction = lossless.codec_name == "flac" && !forceAudioConversion ? .copy : .convert
             stereoFallback = lossless
             stereoFallbackAction = .convert
             usesLossless = true
         } else if let aac {
             audio = aac
-            audioAction = .copy
+            audioAction = forceAudioConversion ? .convert : .copy
             stereoFallback = nil
             stereoFallbackAction = nil
         } else if let convertible = audioInput.streams.first(where: \.convertibleAudio) {

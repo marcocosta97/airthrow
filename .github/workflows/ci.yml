@@ -138,6 +138,18 @@ jobs:
         if: matrix.group == 'preparation'
         run: python3 scripts/preparation-checks.py
 
+      - name: External subtitles and replacement checks
+        if: matrix.group == 'preparation'
+        run: python3 scripts/external-subtitle-checks.py
+
+      - name: Lossless audio and native track selection
+        if: matrix.group == 'preparation'
+        run: python3 scripts/lossless-audio-checks.py
+
+      - name: Audio timing, dynamics and combined playback options
+        if: matrix.group == 'preparation'
+        run: python3 scripts/audio-processing-checks.py
+
   media:
     name: Media correctness checks
     needs: media-suites

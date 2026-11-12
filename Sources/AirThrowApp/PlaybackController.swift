@@ -76,6 +76,7 @@ final class PlaybackController: ObservableObject {
         /// changes, without turning it into an explicit source choice in status.
         let pinnedSourceID: String?
         let subtitle: SubtitlePreference?
+        var audioProcessing = AudioProcessingOptions()
         var externalSubtitles: ExternalSubtitles? = nil
         var resumePosition: Double? = nil
         var resumeDuration: Double? = nil
@@ -296,6 +297,7 @@ final class PlaybackController: ObservableObject {
         do { try await SuperResolutionSupport.downloadStandardModel() }
         catch { superResolutionDownloadError = "Could not download the AI Standard model. Check the connection and try again." }
     }
+    @Published private(set) var audioProcessing = AudioProcessingOptions()
     @Published private(set) var enhancementOutput4K = false
     private var inspectedSourceHeight: (url: URL, height: Double)?
     func sourceHeight(for sourceID: String? = nil) -> Double? {
@@ -1163,7 +1165,12 @@ final class PlaybackController: ObservableObject {
         return true
     }
 
-    func setExternalSubtitles(_ file: URL?) async throws {
+    var subtitleImportSessionID: UUID { generation }
+
+    func setExternalSubtitles(_ file: URL?, forSession session: UUID? = nil) async throws {
+        guard session == nil || session == generation else {
+            throw AppFailure(.invalidRequest, "The video changed while choosing subtitles. Add them to the current video again.")
+        }
         guard canAddExternalSubtitles, let url = originalSourceURL else {
             throw AppFailure(.unsupportedOperation, "External subtitles are available for a loaded on-demand local or network-share video.")
         }
@@ -1240,11 +1247,33 @@ final class PlaybackController: ObservableObject {
     /// Enhancement cases encode their output resolution; output4K only chooses
     /// the next enhancement's resolution when requesting Original.
     func applyVideoOptions(sourceID: String?, enhancement: VideoEnhancement, output4K: Bool,
-                           upscaler: VideoUpscaler? = nil) throws {
+                           upscaler: VideoUpscaler? = nil, audioProcessing: AudioProcessingOptions? = nil) throws {
         try requireEnhancementAllowed(enhancement)
         let url = try requireDiscoveredSource()
         let target4K = enhancement.targetHeight.map { $0 == 2160 }
             ?? (output4K || requires4KOutput(for: sourceID))
+        let processing = audioProcessing ?? self.audioProcessing
+        if processing.isActive {
+            let target: ResolvedSource?
+            if sourceID == "automatic" {
+                target = try MediaSelector.select(sourceCandidates, policy: conversionPolicy, preferQuality: preferQuality)
+            } else if let sourceID {
+                guard let index = candidateIndex(forOptionID: sourceID) else {
+                    throw AppFailure(.invalidRequest, "This source choice has expired. Open Video options again.")
+                }
+                target = sourceCandidates[index].source
+            } else { target = selectedSource }
+            guard target?.isLive != true, enhancement == .original, target?.delivery != .hls else {
+                throw AppFailure(.unsupportedOperation, "Audio adjustments require file-based, on-demand video at Original quality.")
+            }
+        }
+        if sourceID == nil, processing != self.audioProcessing {
+            let pinned = selectedSource.flatMap { Self.candidate(presenting: $0, in: sourceCandidates) }?.id
+            startLoad(url, preservingQueue: queue != nil, titleOverride: title, sourceChoice: sourceChoice,
+                      changingSource: true, enhancement: enhancement, upscaler: upscaler ?? videoUpscaler,
+                      enhancementOutput4K: target4K, pinnedSourceID: pinned, audioProcessing: processing)
+            return
+        }
         if sourceID == nil {
             if enhancement != videoEnhancement || (upscaler != nil && upscaler != videoUpscaler)
                 || (upscaler == nil && enhancement != .original && enhancement != videoEnhancement) {
@@ -1280,7 +1309,7 @@ final class PlaybackController: ObservableObject {
                   changingSource: true, enhancement: enhancement,
                   upscaler: upscaler ?? (follows ? SuperResolutionSupport.firstAvailable() : videoUpscaler),
                   followsUpscalerRanking: follows,
-                  enhancementOutput4K: target4K)
+                  enhancementOutput4K: target4K, audioProcessing: processing)
     }
 
     /// A per-item enhancement: prepare this item's video on the Mac (upscale or
@@ -1490,6 +1519,7 @@ final class PlaybackController: ObservableObject {
                            followsUpscalerRanking: Bool? = nil,
                            enhancementOutput4K: Bool? = nil,
                            pinnedSourceID: String? = nil,
+                           audioProcessing: AudioProcessingOptions? = nil,
                            preferences: LoadPreferences? = nil, recordHistory: Bool = false,
                            liveChannel: Bool? = nil) {
         let resumedPosition = changingSource && !snapshot.isLive
@@ -1509,6 +1539,8 @@ final class PlaybackController: ObservableObject {
                                                          pinnedSourceID: pinnedSourceID,
                                                          subtitle: changingSource || retry || fallback != nil
                                                             ? subtitlePreference : nil)
+        if let audioProcessing { preferences.audioProcessing = audioProcessing }
+        else if changingSource || retry || fallback != nil { preferences.audioProcessing = self.audioProcessing }
         if changingSource || retry || fallback != nil { preferences.externalSubtitles = externalSubtitles }
         if preferences.enhancement == .original { preferences.followsUpscalerRanking = false }
         if changingSource {
@@ -1556,6 +1588,7 @@ final class PlaybackController: ObservableObject {
         loadPreferences = preferences
         pendingResumePosition = preferences.resumePosition
         subtitlePreference = preferences.subtitle
+        self.audioProcessing = preferences.audioProcessing
         externalSubtitles = preferences.externalSubtitles
         videoEnhancement = preferences.enhancement
         videoUpscaler = preferences.upscaler
@@ -1644,6 +1677,7 @@ final class PlaybackController: ObservableObject {
                 }
                 self.videoEnhancement = appliedEnhancement
                 if (sourceHeight ?? 0) > 1080 { self.enhancementOutput4K = true }
+                source = source.withAudioProcessing(preferences.audioProcessing)
                 if let subtitles = preferences.externalSubtitles {
                     guard !source.isLive else { throw AppFailure(.unsupportedOperation, "External subtitles are unavailable for live streams.") }
                     source = source.withExternalSubtitles(subtitles)
@@ -2687,6 +2721,7 @@ final class PlaybackController: ObservableObject {
         nativeSubtitleGroup = nil
         nativeSubtitleTitles = [:]
         subtitlePreference = nil
+        audioProcessing = AudioProcessingOptions()
         externalSubtitles = nil
         changingSource = false
         sourceOptionsGeneration = UUID()
