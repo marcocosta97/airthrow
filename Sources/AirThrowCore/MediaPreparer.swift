@@ -796,7 +796,15 @@ public struct MediaPreparer: Sendable {
             let plan = try Self.plan(videoInput: videoInput, audioInput: audioInput,
                                      separateAudio: source.audio != nil, policy: source.conversionPolicy,
                                      enhancement: source.enhancement, appleProcessing: usesAppleProcessing,
-                                     preserveSurround: !usesAppleProcessing)
+                                     preserveSurround: !usesAppleProcessing,
+                                     losslessAudio: preferences.audioMode == .lossless)
+            if plan.losslessAudio {
+                guard !source.isLive, plan.videoAction == .copy, !usesAppleProcessing else {
+                    throw AppFailure(.unsupportedOperation, "Lossless audio needs finite Original video that can be copied. Choose Compatible audio to use live video or video processing.")
+                }
+                // shortcut: FLAC uses complete-file delivery, add progressive output after codec-group and sample-clock validation.
+                mode = .completeFile
+            }
             PreparationTrace.current?.update { $0.playbackPath = plan.path }
             if plan.videoAction == .convert && !subtitleTracks.isEmpty { mode = .completeFile }
             let videoDuration = source.isLive ? nil : try videoInput.finiteDuration
@@ -1063,7 +1071,7 @@ public struct MediaPreparer: Sendable {
                 let size = (try FileManager.default.attributesOfItem(atPath: output.path)[.size] as? NSNumber)?.int64Value ?? 0
                 guard size > 0 else { throw PreparationFailure.failed }
                 guard size < maximumBytes else { throw PreparationFailure.storageLimit }
-                if plan.stereoFallback != nil { try Self.linkDolbyFallback(in: output) }
+                if plan.stereoFallback != nil && !plan.losslessAudio { try Self.linkDolbyFallback(in: output) }
                 let verified = try await probe(output, headers: [:], executable: ffprobe, local: true)
                 try Self.validateConverted(verified, plan: plan)
                 let duration = try verified.finiteDuration
@@ -1806,10 +1814,19 @@ public struct MediaPreparer: Sendable {
         }
         var arguments = ["-c:a:0"]
         if action == .copy { arguments.append("copy") }
+        else if plan.losslessAudio {
+            // Tiny inherited TrueHD blocks are not exposed as native FLAC tracks.
+            arguments += ["flac", "-sample_fmt:a:0", "s32", "-frame_size:a:0", "4096"]
+        }
         else { arguments += ["aac", "-ac:a:0", "2", "-ar:a:0", "48000", "-b:a:0", "160k"] }
         arguments += ["-c:a:1"]
         if fallbackAction == .copy { arguments.append("copy") }
         else { arguments += ["aac", "-ac:a:1", "2", "-ar:a:1", "48000", "-b:a:1", "160k"] }
+        if plan.losslessAudio {
+            arguments += ["-strict", "-2", "-metadata:s:a:0", "title=Lossless", "-metadata:s:a:0", "handler_name=Lossless",
+                          "-metadata:s:a:1", "title=AAC Stereo", "-metadata:s:a:1", "handler_name=AAC Stereo",
+                          "-disposition:a:0", "default", "-disposition:a:1", "0"]
+        }
         return arguments
     }
 
@@ -2161,6 +2178,7 @@ public struct MediaPreparer: Sendable {
         /// already has AAC.
         let stereoFallback: Stream?
         let stereoFallbackAction: TrackAction?
+        let losslessAudio: Bool
         let enhancement: VideoEnhancement
         var fragmentedHLS: Bool {
             enhancement.targetHeight == 2160 || (videoAction == .copy && video.codec_name == "hevc")
@@ -2176,7 +2194,8 @@ public struct MediaPreparer: Sendable {
     /// missing. Video encoding requires an explicit `.allowVideo` policy.
     private static func plan(videoInput: Probe, audioInput: Probe, separateAudio: Bool,
                              policy: ConversionPolicy, enhancement: VideoEnhancement,
-                             appleProcessing: Bool = false, preserveSurround: Bool = true) throws -> PreparationPlan {
+                             appleProcessing: Bool = false, preserveSurround: Bool = true,
+                             losslessAudio: Bool = false) throws -> PreparationPlan {
         // A Dolby Vision enhancement layer muxed as its own track (profile 7
         // dual-track files) is never a candidate: it has no base layer of its
         // own and isn't a displayable picture.
@@ -2191,6 +2210,11 @@ public struct MediaPreparer: Sendable {
         let audioAction: TrackAction
         let stereoFallback: Stream?
         let stereoFallbackAction: TrackAction?
+        let lossless = losslessAudio ? audioInput.streams.first(where: { $0.losslessAudioCandidate }) : nil
+        if losslessAudio, lossless == nil, aac == nil, !(preserveSurround && dolby != nil) {
+            throw AppFailure(.unsupportedOperation, "This audio format cannot be preserved as lossless FLAC. Choose Compatible audio to use AAC stereo.")
+        }
+        var usesLossless = false
         if preserveSurround, let dolby {
             audio = dolby
             audioAction = .copy
@@ -2203,6 +2227,12 @@ public struct MediaPreparer: Sendable {
                 stereoFallback = dolby
                 stereoFallbackAction = .convert
             }
+        } else if let lossless {
+            audio = lossless
+            audioAction = lossless.codec_name == "flac" ? .copy : .convert
+            stereoFallback = lossless
+            stereoFallbackAction = .convert
+            usesLossless = true
         } else if let aac {
             audio = aac
             audioAction = .copy
@@ -2236,7 +2266,7 @@ public struct MediaPreparer: Sendable {
         return PreparationPlan(video: video, audio: audio, audioInput: separateAudio ? 1 : 0,
                                videoAction: videoAction, audioAction: audioAction,
                                stereoFallback: stereoFallback, stereoFallbackAction: stereoFallbackAction,
-                               enhancement: enhancement)
+                               losslessAudio: usesLossless, enhancement: enhancement)
     }
 
     /// Bounded SDR output shared by the preflight and real job. Automatic
@@ -2421,6 +2451,13 @@ public struct MediaPreparer: Sendable {
             guard !requireAudio else { throw PreparationFailure.failed }
             return
         }
+        if plan.losslessAudio {
+            guard let lossless = audios.first(where: { $0.codec_name == "flac" }),
+                  lossless.channels == plan.audio.channels,
+                  lossless.sample_rate == plan.audio.sample_rate,
+                  audios.contains(where: { $0.copyableAudio }) else { throw PreparationFailure.failed }
+            return
+        }
         if plan.stereoFallback != nil, audios.count >= 2 {
             guard audios.contains(where: { $0.codec_name == plan.audio.codec_name }),
                   audios.contains(where: { $0.copyableAudio }) else { throw PreparationFailure.failed }
@@ -2478,7 +2515,7 @@ public struct MediaPreparer: Sendable {
             options = try Self.inputOptions(headers: headers, hls: hls)
         }
         let arguments = ["-v", "error"] + options + ["-show_entries",
-            "format=duration,size,format_name,start_time:stream=time_base,start_time,index,codec_type,codec_name,has_b_frames,codec_tag_string,pix_fmt,width,height,profile,channels,sample_rate,color_range,color_transfer,color_primaries,color_space,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data:stream_tags=language,title"
+            "format=duration,size,format_name,start_time:stream=time_base,start_time,index,codec_type,codec_name,has_b_frames,codec_tag_string,pix_fmt,width,height,profile,channels,sample_rate,bits_per_raw_sample,color_range,color_transfer,color_primaries,color_space,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data:stream_tags=language,title"
                 + (inspectClocks ? ":packet=stream_index,pts,dts" : ""),
             "-of", "json", "-i", isLocal ? url.path : url.absoluteString]
         let data = try await runProbe(executable: executable, arguments: arguments,
@@ -2653,6 +2690,7 @@ public struct MediaPreparer: Sendable {
         let profile: String?
         let channels: Int?
         let sample_rate: String?
+        let bits_per_raw_sample: String?
         let color_transfer: String?
         let color_range: String?
         let color_primaries: String?
@@ -2808,6 +2846,13 @@ public struct MediaPreparer: Sendable {
                   let fps = frameRate, fps.isFinite, fps > 0, fps <= 120,
                   (1...3840).contains(width ?? 0), (1...2160).contains(height ?? 0) else { return false }
             return true
+        }
+        var losslessAudioCandidate: Bool {
+            convertibleAudio && (codec_name == "flac" || codec_name == "alac" || codec_name == "truehd"
+                || codec_name == "dts" || codec_name == "pcm_s16le" || codec_name == "pcm_s24le"
+                || codec_name == "pcm_s16be" || codec_name == "pcm_s24be"
+                || (channels ?? 0) > 2 && codec_name == "aac")
+                && (bits_per_raw_sample.flatMap(Int.init) ?? 24) <= 24
         }
         var copyableAudio: Bool {
             codec_type == "audio" && codec_name == "aac" && !encrypted && profile == "LC"

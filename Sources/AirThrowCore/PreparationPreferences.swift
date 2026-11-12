@@ -10,8 +10,15 @@ public enum CleanupNoiseReduction: String, CaseIterable, Sendable {
     }
 }
 
+public enum PreparedAudioMode: String, CaseIterable, Sendable {
+    case compatible
+    case lossless
+}
+
 /// A snapshot of user preferences. A running session keeps its original budget.
 public struct PreparationPreferences: Sendable, Equatable {
+    public static let audioModeKey = "preparationAudioMode"
+    public let audioMode: PreparedAudioMode
     public static let maximumGiBKey = "preparationMaximumGiB"
     public static let retainAllKey = "preparationRetainAll"
     public static let windowSecondsKey = "preparationWindowSeconds"
@@ -29,7 +36,9 @@ public struct PreparationPreferences: Sendable, Equatable {
     public init(maximumBytes: Int64 = 2 * 1024 * 1024 * 1024,
                 retainAll: Bool = false, windowSeconds: Double = 60, remuxCache: Bool = false,
                 aiBeforePlayback: Bool = false, noiseReduction: CleanupNoiseReduction = CleanupNoiseReduction.defaultBackend,
-                upscalerRanking: [VideoUpscaler] = VideoUpscaler.defaultRanking) {
+                upscalerRanking: [VideoUpscaler] = VideoUpscaler.defaultRanking,
+                audioMode: PreparedAudioMode = .compatible) {
+        self.audioMode = audioMode
         self.maximumBytes = max(1, maximumBytes)
         self.retainAll = retainAll
         self.remuxCache = remuxCache
@@ -48,6 +57,7 @@ public struct PreparationPreferences: Sendable, Equatable {
                     remuxCache: defaults.bool(forKey: remuxCacheKey),
                     aiBeforePlayback: defaults.bool(forKey: aiBeforePlaybackKey),
                     noiseReduction: CleanupNoiseReduction(rawValue: defaults.string(forKey: noiseReductionKey) ?? "") ?? CleanupNoiseReduction.defaultBackend,
-                    upscalerRanking: VideoUpscaler.ranking(defaults))
+                    upscalerRanking: VideoUpscaler.ranking(defaults),
+                    audioMode: PreparedAudioMode(rawValue: defaults.string(forKey: audioModeKey) ?? "") ?? .compatible)
     }
 }

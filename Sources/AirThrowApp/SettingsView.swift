@@ -98,6 +98,7 @@ struct SettingsView: View {
     @ObservedObject var controller: PlaybackController
     @ObservedObject var cookieStatus: CookieStatusModel
     @AppStorage("afterPlaybackBehavior") private var behavior = AfterPlaybackBehavior.keepConnected.rawValue
+    @AppStorage(PreparationPreferences.audioModeKey) private var preparedAudioMode = PreparedAudioMode.compatible.rawValue
     @AppStorage(PreparationPreferences.maximumGiBKey) private var preparationGiB = 2
     @AppStorage(PreparationPreferences.retainAllKey) private var retainAll = false
     @AppStorage(PreparationPreferences.remuxCacheKey) private var remuxCache = false
@@ -134,6 +135,13 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Section("Media preparation") {
+                Picker("Prepared audio", selection: $preparedAudioMode) {
+                    Text("Compatible").tag(PreparedAudioMode.compatible.rawValue)
+                    Text("Lossless (FLAC)").tag(PreparedAudioMode.lossless.rawValue)
+                }
+                Text("Lossless preserves supported audio channels for compatible receivers and keeps an AAC stereo alternative. Finite Original video is prepared completely before playback. Applies to the next prepared video; Dolby passthrough is unchanged.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Toggle("Avoid video re-encoding", isOn: Binding(
                     get: { !controller.allowVideoConversion },
                     set: { controller.setVideoConversionAllowed(!$0) }))
