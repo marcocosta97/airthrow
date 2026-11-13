@@ -8,6 +8,15 @@ import AirThrowCore
 /// Optional, item-scoped previews never touch the player's asset or seek state.
 @MainActor
 final class TimelinePreviewStore: ObservableObject {
+    static let enabledPreferenceKey = "showTimelineThumbnails"
+    var isEnabled = true {
+        didSet {
+            guard !isEnabled else { return }
+            hide()
+            frames.removeAll()
+            order.removeAll()
+        }
+    }
     @Published private(set) var image: CGImage?
     private var frames: [Int: CGImage] = [:]
     private var order: [Int] = []
@@ -83,7 +92,7 @@ final class TimelinePreviewStore: ObservableObject {
     }
 
     func show(at seconds: Double?) {
-        guard let seconds, seconds.isFinite, seconds >= 0, seconds < Double(Int.max), let generate else { hide(); return }
+        guard isEnabled, let seconds, seconds.isFinite, seconds >= 0, seconds < Double(Int.max), let generate else { hide(); return }
         let bucket = Int(seconds.rounded(.down))
         guard requested != bucket else { return }
         hide()

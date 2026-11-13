@@ -6,8 +6,7 @@ import AirThrowCore
 #endif
 
 private enum LibrarySelection: Hashable {
-    case queue, history, sources, videoPlaylists
-    case videoPlaylist(UUID)
+    case queue, history, sources
     case network(NetworkLibrarySelection)
     case xtream(UUID, XtreamSection)
     case iptv(UUID)
@@ -19,7 +18,6 @@ struct LibraryShell: View {
     @ObservedObject var presentation: ControllerPresentation
     @ObservedObject private var networkLibrary: NetworkLibraryModel
     @State private var networkSelection: NetworkLibrarySelection?
-    @State private var personalPlaylistsVisible = false
     @State private var selectedVideoPlaylistID: UUID?
     @State private var videoPlaylistNameDraft: VideoPlaylistNameDraft?
     @State private var shareSheet = false
@@ -40,10 +38,7 @@ struct LibraryShell: View {
     private var sizeClass: LibrarySizeClass { LibrarySizeClass(width: width) }
     private var selection: LibrarySelection {
         if let networkSelection { return .network(networkSelection) }
-        if personalPlaylistsVisible {
-            if let selectedVideoPlaylistID { return .videoPlaylist(selectedVideoPlaylistID) }
-            return .videoPlaylists
-        }
+        if selectedVideoPlaylistID != nil { return .sources }
         return switch controller.inspectorPage {
         case .playlist: .queue
         case .xtream: controller.xtreamLibrary.map { .xtream($0.id, controller.selectedXtreamSection) } ?? .sources
@@ -96,7 +91,7 @@ struct LibraryShell: View {
         }
         .sheet(item: $videoPlaylistNameDraft) { draft in
             VideoPlaylistNameSheet(controller: controller, draft: draft) { id in
-                networkSelection = nil; personalPlaylistsVisible = true; selectedVideoPlaylistID = id
+                networkSelection = nil; controller.showPlaylists(); selectedVideoPlaylistID = id
             }
         }
         .sheet(isPresented: $shareSheet) {
@@ -225,17 +220,6 @@ struct LibraryShell: View {
                 Label("Queue", systemImage: "list.bullet").tag(LibrarySelection.queue)
                 Label("History", systemImage: "clock").tag(LibrarySelection.history)
                 Label("Sources", systemImage: "rectangle.stack").tag(LibrarySelection.sources)
-                Label("Playlists", systemImage: "list.bullet.rectangle").tag(LibrarySelection.videoPlaylists)
-            }
-            Section("Personal Playlists") {
-                ForEach(controller.videoPlaylists) { playlist in
-                    Label(playlist.name, systemImage: "list.bullet.rectangle")
-                        .lineLimit(1).help(playlist.name).tag(LibrarySelection.videoPlaylist(playlist.id))
-                        .contextMenu {
-                            Button("Rename…") { videoPlaylistNameDraft = VideoPlaylistNameDraft(playlistID: playlist.id, name: playlist.name) }
-                        }
-                }
-                Button("New Playlist…", systemImage: "plus") { videoPlaylistNameDraft = VideoPlaylistNameDraft() }
             }
             Section("Shares") {
                 ForEach(networkLibrary.configuration.shares) { share in
@@ -314,16 +298,14 @@ struct LibraryShell: View {
     private var selectionBinding: Binding<LibrarySelection> {
         Binding(get: { selection }, set: { next in
             if case .network(let selection) = next {
-                personalPlaylistsVisible = false
+                selectedVideoPlaylistID = nil
                 networkSelection = selection
                 if case .share(let id) = selection { networkLibrary.show(id) }
                 return
             }
             networkSelection = nil
-            personalPlaylistsVisible = false
+            selectedVideoPlaylistID = nil
             switch next {
-            case .videoPlaylists: personalPlaylistsVisible = true; selectedVideoPlaylistID = nil
-            case .videoPlaylist(let id): personalPlaylistsVisible = true; selectedVideoPlaylistID = id
             case .network: break
             case .queue: controller.inspectorPage = .playlist
             case .history: controller.inspectorPage = .history
@@ -338,10 +320,11 @@ struct LibraryShell: View {
     @ViewBuilder private var libraryContent: some View {
         if let networkSelection {
             NetworkLibraryView(model: networkLibrary, controller: controller, selection: networkSelection)
-        } else if personalPlaylistsVisible {
+        } else if let selectedVideoPlaylistID {
             VideoPlaylistsView(controller: controller, playlistID: selectedVideoPlaylistID,
-                               open: { selectedVideoPlaylistID = $0 }, editName: { videoPlaylistNameDraft = $0 },
-                               openedQueue: { personalPlaylistsVisible = false })
+                               close: { self.selectedVideoPlaylistID = nil },
+                               editName: { videoPlaylistNameDraft = $0 },
+                               openedQueue: { self.selectedVideoPlaylistID = nil })
         } else { nativeLibraryContent }
     }
     @ViewBuilder private var nativeLibraryContent: some View {
@@ -352,12 +335,21 @@ struct LibraryShell: View {
                     controller.perform { try controller.selectQueueItem(at: index) }
                 }, saveQueue: { videoPlaylistNameDraft = VideoPlaylistNameDraft(name: queue.title, savingQueue: true) })
             } else {
-                ContentUnavailableView {
-                    Label("Nothing queued", systemImage: "list.bullet")
-                } description: {
-                    Text("Open a video or drop a file here to get started.")
-                } actions: {
-                    openSourceButton
+                VStack(spacing: 0) {
+                    LibraryHeader(title: "Queue") {
+                        Menu("Queue actions", systemImage: "ellipsis") {
+                            Button("Save Current Queue…") {
+                                videoPlaylistNameDraft = VideoPlaylistNameDraft(name: "Queue", savingQueue: true)
+                            }.disabled(controller.snapshot.state == .idle)
+                        }.menuStyle(.borderlessButton).fixedSize()
+                    }
+                    ContentUnavailableView {
+                        Label("Nothing queued", systemImage: "list.bullet")
+                    } description: {
+                        Text("Open a video or drop a file here to get started.")
+                    } actions: {
+                        openSourceButton
+                    }
                 }
             }
         case .channels:
@@ -380,25 +372,31 @@ struct LibraryShell: View {
         VStack(alignment: .leading, spacing: 0) {
             LibraryHeader(title: "Sources") {
                 Menu("Add Source", systemImage: "plus") {
-                    Button("M3U Playlist…", action: openSource)
+                    Button("Video Playlist…") { videoPlaylistNameDraft = VideoPlaylistNameDraft() }
                     Button("M3U Playlist…") { addingM3U = true }
                     Button("Xtream Account…") { presentation.xtreamPlaylistVisible = true }
                     Button("Network Share…") { editingShare = nil; shareSheet = true }
                 }
             }
-            if controller.xtreamPlaylists.isEmpty && controller.iptvPlaylistSources.isEmpty && networkLibrary.configuration.shares.isEmpty {
+            if controller.xtreamPlaylists.isEmpty && controller.iptvPlaylistSources.isEmpty && networkLibrary.configuration.shares.isEmpty && controller.videoPlaylists.isEmpty {
                 ContentUnavailableView {
                     Label("No sources", systemImage: "rectangle.stack")
                 } description: {
-                    Text("Add an M3U playlist, Xtream account or network share. Your sources appear here and in the sidebar.")
-                } actions: {
-                    Button("Add Playlist…", action: openSource)
-                    Button("Add Xtream Server…") { presentation.xtreamPlaylistVisible = true }
-                    Button("Add Share…") { editingShare = nil; shareSheet = true }
+                    Text("Save video playlists or add channel playlists, Xtream accounts and network shares.")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
+                    ForEach(controller.videoPlaylists) { playlist in
+                        Button { selectedVideoPlaylistID = playlist.id } label: {
+                            HStack {
+                                Label(playlist.name, systemImage: "list.bullet.rectangle").lineLimit(2)
+                                Spacer()
+                                Text(playlist.entries.count == 1 ? "1 video" : "\(playlist.entries.count) videos").font(.caption).foregroundStyle(.secondary)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).libraryRowStyle()
+                    }
+
                     ForEach(controller.xtreamPlaylists) { playlist in
                         HStack(spacing: 8) {
                             Button {

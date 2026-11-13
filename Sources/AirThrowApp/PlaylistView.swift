@@ -41,7 +41,11 @@ struct PlaylistView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(queue.title).font(.headline).lineLimit(2).help(queue.title)
                 Spacer(minLength: 8)
-                if let saveQueue { Button("Save Queue…", action: saveQueue) }
+                if let saveQueue {
+                    Menu("Queue actions", systemImage: "ellipsis") {
+                        Button("Save Current Queue…", action: saveQueue)
+                    }.menuStyle(.borderlessButton).fixedSize()
+                }
                 Text("\(queue.currentIndex + 1) of \(queue.items.count)")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }

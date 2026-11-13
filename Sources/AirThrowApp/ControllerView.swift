@@ -427,6 +427,7 @@ struct ControllerView: View {
 /// Hover lives here so a pointer move does not rebuild the rest of the controller.
 /// The time follows the slider knob, which cannot reach the ends of the view.
 private struct PlaybackTimeline: View {
+    @AppStorage(TimelinePreviewStore.enabledPreferenceKey) private var showTimelineThumbnails = true
     @ObservedObject var controller: PlaybackController
     @Binding var scrub: Double
     @Binding var scrubbing: Bool
@@ -472,6 +473,7 @@ private struct PlaybackTimeline: View {
                     }
                 }, onPreviewChanged: { time in
                     hoverTime = time
+                    controller.timelinePreviews.isEnabled = showTimelineThumbnails
                     controller.timelinePreviews.show(at: status.isLive ? nil : time)
                 })
                 .frame(height: 20)
@@ -488,6 +490,10 @@ private struct PlaybackTimeline: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
+            }
+            .onAppear { controller.timelinePreviews.isEnabled = showTimelineThumbnails }
+            .onChange(of: showTimelineThumbnails) { _, enabled in
+                controller.timelinePreviews.isEnabled = enabled
             }
             .onDisappear { controller.timelinePreviews.hide() }
             .onChange(of: status.state) { _, state in

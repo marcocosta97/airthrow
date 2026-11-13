@@ -23,6 +23,8 @@ struct VideoMenuView: View {
     @SwiftUI.State private var draftNightMode = false
     @SwiftUI.State private var draftRecognizeImages = false
     @SwiftUI.State private var draftBinaural = false
+    @SwiftUI.State private var audioExpanded = false
+    @SwiftUI.State private var subtitlesExpanded = false
     @SwiftUI.State private var draftSourceIDs: [String] = []
     private var status: PlaybackSnapshot { controller.snapshot }
     private var sources: [SourceOptionSnapshot] { status.sources ?? [] }
@@ -95,6 +97,11 @@ struct VideoMenuView: View {
             || (draftAction != .original && draftOutput4K != controller.enhancementOutput4K)
             || draftProcessing != controller.audioProcessing
             || draftRecognizeImages != controller.recognizeImageSubtitles
+    }
+    private var audioSummary: String {
+        [draftAudioDelay == 0 ? nil : String(format: "%+.2f s", draftAudioDelay),
+         draftNightMode ? "Night" : nil, draftBinaural ? "Binaural" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
     }
     private var draftProcessing: AudioProcessingOptions {
         AudioProcessingOptions(delaySeconds: draftAudioDelay, nightMode: draftNightMode, binaural: draftBinaural)
@@ -204,6 +211,32 @@ struct VideoMenuView: View {
                             .disabled(status.state == .loading)
                         }
                     }
+                    Divider()
+                }
+                DisclosureGroup(isExpanded: $audioExpanded) {
+                    Stepper(value: $draftAudioDelay, in: -3...3, step: 0.05) {
+                        Text("Delay: " + String(format: "%+.2f s", draftAudioDelay)).font(.caption.monospacedDigit())
+                    }
+                    .disabled(isLive || draftAction != .original)
+                    .help("Positive values play audio later; negative values play it earlier.")
+                    Toggle("Night mode", isOn: $draftNightMode)
+                        .toggleStyle(.checkbox)
+                        .disabled(isLive || draftAction != .original)
+                    Toggle("Binaural headphones", isOn: $draftBinaural)
+                        .toggleStyle(.checkbox)
+                        .disabled(isLive || draftAction != .original)
+                        .help("Measured virtual speakers for labelled 5.1 or 7.1 tracks. Produces AAC stereo for headphones; spatial effect varies by listener.")
+                } label: {
+                    HStack {
+                        Text("Audio adjustments")
+                        Spacer()
+                        if draftProcessing.isActive {
+                            Text(audioSummary).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .help("Original file-based video only. Audio is re-encoded as needed; positive delay plays audio later.")
+                DisclosureGroup("Subtitles", isExpanded: $subtitlesExpanded) {
                     if subtitleOptions.count > 1 {
                         HStack(spacing: 8) {
                             Text("Subtitles").font(.caption)
@@ -222,52 +255,27 @@ struct VideoMenuView: View {
                             .accessibilityLabel("Subtitles")
                         }
                     }
-                    Divider()
-                }
-                Text("Audio adjustments").font(.subheadline.weight(.medium))
-                Stepper(value: $draftAudioDelay, in: -3...3, step: 0.05) {
-                    Text("Delay: " + String(format: "%+.2f s", draftAudioDelay)).font(.caption.monospacedDigit())
-                }
-                .disabled(isLive || draftAction != .original)
-                .help("Positive values play audio later; negative values play it earlier.")
-                Toggle("Night mode", isOn: $draftNightMode)
-                    .toggleStyle(.checkbox)
-                    .disabled(isLive || draftAction != .original)
-                Toggle("Binaural headphones", isOn: $draftBinaural)
-                    .toggleStyle(.checkbox)
-                    .disabled(isLive || draftAction != .original)
-                    .help("Measured virtual speakers for labelled 5.1 or 7.1 tracks. Produces AAC stereo for headphones; spatial effect varies by listener.")
-                if draftBinaural {
-                    Text("Headphones only · 5.1 / 7.1 → AAC stereo")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Text("File-based video at Original quality. Re-encodes audio in a rolling cache; positive delay plays audio later.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Divider()
-                Toggle("Recognize image subtitles (OCR)", isOn: $draftRecognizeImages)
-                    .toggleStyle(.checkbox)
-                    .disabled(isLive)
-                Text("Blu-ray PGS only. Recognized on this Mac as needed; words may be inaccurate. Restarts this video. Requires rolling preparation.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Divider()
-                if controller.canAddExternalSubtitles {
-                    Button(controller.externalSubtitles == nil ? "Add Subtitles…" : "Replace Subtitles…") {
-                        chooseExternalSubtitles()
-                    }
-                    .controlSize(.small)
-                    if controller.externalSubtitles != nil {
-                        Button("Remove External Subtitles") {
-                            Task {
-                                do { try await controller.setExternalSubtitles(nil) }
-                                catch { controller.displayError(error) }
-                            }
+                    Toggle("Recognize Blu-ray subtitles (OCR)", isOn: $draftRecognizeImages)
+                        .toggleStyle(.checkbox)
+                        .disabled(isLive)
+                        .help("PGS only, using rolling preparation on this Mac. Recognition may contain errors. Changing this reloads the video.")
+                    if controller.canAddExternalSubtitles {
+                        Button(controller.externalSubtitles == nil ? "Add Subtitles…" : "Replace Subtitles…") {
+                            chooseExternalSubtitles()
                         }
                         .controlSize(.small)
+                        if controller.externalSubtitles != nil {
+                            Button("Remove External Subtitles") {
+                                Task {
+                                    do { try await controller.setExternalSubtitles(nil) }
+                                    catch { controller.displayError(error) }
+                                }
+                            }
+                            .controlSize(.small)
+                        }
                     }
-                    Divider()
                 }
+                Divider()
                 if let height = status.reportedVideoHeight {
                     Text("Player reports \(height)p").font(.caption).foregroundStyle(.secondary)
                 } else if videoOptions.count > 1 {
@@ -373,6 +381,8 @@ struct VideoMenuView: View {
         draftNightMode = controller.audioProcessing.nightMode
         draftRecognizeImages = controller.recognizeImageSubtitles
         draftBinaural = controller.audioProcessing.binaural
+        audioExpanded = controller.audioProcessing.isActive
+        subtitlesExpanded = controller.recognizeImageSubtitles || controller.externalSubtitles != nil
         draftSourceIDs = sources.map(\.id)
     }
 

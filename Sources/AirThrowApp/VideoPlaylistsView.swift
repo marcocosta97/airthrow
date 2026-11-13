@@ -50,7 +50,7 @@ struct VideoPlaylistNameSheet: View {
 struct VideoPlaylistsView: View {
     @ObservedObject var controller: PlaybackController
     var playlistID: UUID?
-    let open: (UUID) -> Void
+    let close: () -> Void
     let editName: (VideoPlaylistNameDraft) -> Void
     let openedQueue: () -> Void
     @State private var deleting = false
@@ -63,6 +63,7 @@ struct VideoPlaylistsView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let playlist {
                 LibraryHeader(title: playlist.name) {
+                    Button("Sources", systemImage: "chevron.backward", action: close)
                     Button("Load") { load(playlist.id) }.disabled(playlist.entries.isEmpty)
                         .help("Replace the queue with this playlist, following the Autoplay videos preference")
                     Button("Play", systemImage: "play.fill") { load(playlist.id, play: true) }.disabled(playlist.entries.isEmpty)
@@ -126,32 +127,8 @@ struct VideoPlaylistsView: View {
                     Text("\(playlist.entries.count) \(playlist.entries.count == 1 ? "video" : "videos") · Removing a source from History makes its saved references unavailable.")
                         .font(.caption).foregroundStyle(.secondary).padding(12)
                 }
-            } else {
-                LibraryHeader(title: "Playlists") {
-                    Button("New Playlist…", systemImage: "plus") { editName(VideoPlaylistNameDraft()) }
-                    Button("Save Current Queue…") { editName(VideoPlaylistNameDraft(name: "Queue", savingQueue: true)) }
-                        .disabled(controller.snapshot.state == .idle)
-                }
-                if controller.videoPlaylists.isEmpty {
-                    ContentUnavailableView {
-                        Label("No playlists", systemImage: "list.bullet.rectangle")
-                    } description: {
-                        Text("Create a playlist of videos or save the current queue. Channel connections stay in Sources.")
-                    } actions: {
-                        Button("New Playlist…", systemImage: "plus") { editName(VideoPlaylistNameDraft()) }
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    List(controller.videoPlaylists) { playlist in
-                        Button { open(playlist.id) } label: {
-                            HStack {
-                                Label(playlist.name, systemImage: "list.bullet.rectangle").lineLimit(2)
-                                Spacer()
-                                Text(playlist.entries.count == 1 ? "1 video" : "\(playlist.entries.count) videos").font(.caption).foregroundStyle(.secondary)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).libraryRowStyle()
-                    }.libraryListStyle()
-                }
             }
+
         }
         .confirmationDialog("Delete this playlist?", isPresented: $deleting, titleVisibility: .visible) {
             Button("Delete Playlist", role: .destructive) {

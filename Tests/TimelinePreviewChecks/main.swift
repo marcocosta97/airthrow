@@ -59,6 +59,27 @@ struct TimelinePreviewChecks {
         try await wait { store.image != nil }
         try check(calls.last == 2 && calls.count == 5 && cancellations > 0, "Oldest frame was not evicted")
         print("PASS hover debounce, same-second coalescing, cache reuse and LRU bound")
+        store.isEnabled = false
+        let previousCalls = calls.count
+        store.show(at: 10)
+        try await Task.sleep(for: .milliseconds(50))
+        try check(store.image == nil && store.cachedFrameCount == 0 && calls.count == previousCalls,
+                  "Disabled thumbnails retained images or generated work")
+        store.isEnabled = true
+        store.show(at: 10)
+        try await wait { store.image != nil }
+        try check(calls.count == previousCalls + 1, "Re-enabled thumbnails did not resume")
+        var disabledPending: CheckedContinuation<CGImage?, Never>?
+        store.configure(generate: { _ in await withCheckedContinuation { disabledPending = $0 } })
+        store.show(at: 11)
+        try await wait { disabledPending != nil }
+        store.isEnabled = false
+        disabledPending?.resume(returning: frame)
+        try await Task.sleep(for: .milliseconds(30))
+        try check(store.image == nil && store.cachedFrameCount == 0, "Disabling accepted an in-flight frame")
+        store.isEnabled = true
+        print("PASS disabling clears cached images, blocks generation and rejects in-flight frames; re-enable resumes")
+
 
         var pending: CheckedContinuation<CGImage?, Never>?
         store.configure(generate: { _ in await withCheckedContinuation { pending = $0 } })
