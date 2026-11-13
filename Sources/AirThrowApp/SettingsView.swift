@@ -105,6 +105,18 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case debug = "Debug"
 
     var id: Self { self }
+    var symbol: String {
+        switch self {
+        case .playback: "play.circle"
+        case .mediaPreparation: "film"
+        case .upscaling: "arrow.up.left.and.arrow.down.right"
+        case .cleanup: "wand.and.stars"
+        case .storage: "internaldrive"
+        case .catalogs: "tv"
+        case .cookies: "person.crop.circle"
+        case .debug: "ladybug"
+        }
+    }
 }
 
 struct SettingsView: View {

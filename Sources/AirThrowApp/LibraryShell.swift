@@ -231,17 +231,29 @@ struct LibraryShell: View {
     private var settingsSidebar: some View {
         List(selection: $settingsPage) {
             Section {
-                Button("Back to Library") {
+                Button {
                     presentation.settingsVisible = false
+                } label: {
+                    Label {
+                        Text("Back to Library")
+                    } icon: {
+                        Image(systemName: "chevron.backward")
+                            .foregroundStyle(settingsSidebarForeground)
+                    }
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(settingsSidebarForeground)
             }
             Section {
                 ForEach(SettingsPage.allCases) { page in
-                    Text(page.rawValue)
-                        .foregroundStyle(settingsPage == page ? Color.white : settingsSidebarForeground)
-                        .tag(page)
+                    Label {
+                        Text(page.rawValue)
+                    } icon: {
+                        Image(systemName: page.symbol)
+                            .foregroundStyle(settingsPage == page ? Color.white : settingsSidebarForeground)
+                    }
+                    .foregroundStyle(settingsPage == page ? Color.white : settingsSidebarForeground)
+                    .tag(page)
                 }
             } header: {
                 Text("Settings").foregroundStyle(settingsSidebarForeground.opacity(0.65))
