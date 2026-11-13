@@ -20,6 +20,7 @@ struct LibraryHeader<Actions: View>: View {
             .padding(.vertical, 12)
             Divider()
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

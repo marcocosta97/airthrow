@@ -350,6 +350,7 @@ struct LibraryShell: View {
                     } actions: {
                         openSourceButton
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         case .channels:
