@@ -16,14 +16,17 @@ private enum LibrarySelection: Hashable {
 struct LibraryShell: View {
     @ObservedObject var controller: PlaybackController
     @ObservedObject var presentation: ControllerPresentation
+    @ObservedObject var cookieStatus: CookieStatusModel
+    @State private var settingsPage: SettingsPage = .playback
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var networkLibrary: NetworkLibraryModel
     @State private var networkSelection: NetworkLibrarySelection?
     @State private var selectedVideoPlaylistID: UUID?
     @State private var videoPlaylistNameDraft: VideoPlaylistNameDraft?
     @State private var shareSheet = false
     @State private var editingShare: NetworkShare?
-    init(controller: PlaybackController, presentation: ControllerPresentation) {
-        self.controller = controller; self.presentation = presentation
+    init(controller: PlaybackController, presentation: ControllerPresentation, cookieStatus: CookieStatusModel) {
+        self.controller = controller; self.presentation = presentation; self.cookieStatus = cookieStatus
         self.networkLibrary = controller.networkLibrary
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -152,16 +155,22 @@ struct LibraryShell: View {
 
     private var mainContent: some View {
         VStack(spacing: 0) {
-            if presentation.sourceVisible {
-                SourceBar(controller: controller, presentation: presentation,
-                          compact: sizeClass == .compact, url: $sourceDraft)
-                Divider()
-            } else if controller.iptvImporting {
-                importStrip
-                Divider()
+            if presentation.settingsVisible {
+                SettingsView(controller: controller, cookieStatus: cookieStatus, page: settingsPage)
+                    .frame(maxWidth: 760)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                if presentation.sourceVisible {
+                    SourceBar(controller: controller, presentation: presentation,
+                              compact: sizeClass == .compact, url: $sourceDraft)
+                    Divider()
+                } else if controller.iptvImporting {
+                    importStrip
+                    Divider()
+                }
+                libraryContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            libraryContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -209,9 +218,35 @@ struct LibraryShell: View {
     }
 
     private var sidebar: some View {
-        sidebarList
+        Group {
+            if presentation.settingsVisible { settingsSidebar }
+            else { sidebarList }
+        }
         .listStyle(.sidebar)
-        .accessibilityLabel("Library")
+        .accessibilityLabel(presentation.settingsVisible ? "Settings" : "Library")
+    }
+
+    private var settingsSidebarForeground: Color { colorScheme == .dark ? .white : .black }
+
+    private var settingsSidebar: some View {
+        List(selection: $settingsPage) {
+            Section {
+                Button("Back to Library") {
+                    presentation.settingsVisible = false
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(settingsSidebarForeground)
+            }
+            Section {
+                ForEach(SettingsPage.allCases) { page in
+                    Text(page.rawValue)
+                        .foregroundStyle(settingsPage == page ? Color.white : settingsSidebarForeground)
+                        .tag(page)
+                }
+            } header: {
+                Text("Settings").foregroundStyle(settingsSidebarForeground.opacity(0.65))
+            }
+        }
     }
 
     private var sidebarList: some View {
@@ -291,8 +326,8 @@ struct LibraryShell: View {
     }
 
     private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
-        Binding(get: { presentation.playlistVisible ? .all : .detailOnly },
-                set: { presentation.playlistVisible = $0 != .detailOnly })
+        Binding(get: { presentation.settingsVisible || presentation.playlistVisible ? .all : .detailOnly },
+                set: { if !presentation.settingsVisible { presentation.playlistVisible = $0 != .detailOnly } })
     }
 
     private var selectionBinding: Binding<LibrarySelection> {

@@ -43,13 +43,11 @@ private struct WindowWidthKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// Keep the controller alive while Settings covers it, retaining source input
-/// and the playback view's local state across page changes.
+/// The library and settings share one native split view and playback session.
 struct ControllerWindowView: View {
     @ObservedObject var controller: PlaybackController
     @ObservedObject var cookieStatus: CookieStatusModel
     @ObservedObject var presentation: ControllerPresentation
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var receiverConnection: ReceiverConnectionState
     @State private var width: CGFloat = 960
 
@@ -118,37 +116,13 @@ struct ControllerWindowView: View {
     }
 
     var body: some View {
-        ZStack {
-            LibraryShell(controller: controller, presentation: presentation)
-                .opacity(presentation.settingsVisible ? 0 : 1)
-                .allowsHitTesting(!presentation.settingsVisible)
-                .disabled(presentation.settingsVisible)
-                .accessibilityHidden(presentation.settingsVisible)
-
-            if presentation.settingsVisible {
-                VStack(spacing: 0) {
-                    HStack {
-                        Text("Settings").font(.headline)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    SettingsView(controller: controller, cookieStatus: cookieStatus)
-                }
-                    .frame(maxWidth: 760)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: SurfaceColor.window))
-                    .transition(.opacity)
-            }
-        }
+        LibraryShell(controller: controller, presentation: presentation, cookieStatus: cookieStatus)
         .background {
             GeometryReader { proxy in
                 Color.clear.preference(key: WindowWidthKey.self, value: proxy.size.width)
             }
         }
         .onPreferenceChange(WindowWidthKey.self) { if $0 > 1 { width = $0 } }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18),
-                   value: presentation.settingsVisible)
         .toolbar { windowToolbar }
         .sheet(item: sheetBinding) { sheet in
             switch sheet {
