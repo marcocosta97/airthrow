@@ -115,66 +115,52 @@ struct SettingsView: View {
                 Toggle("Autoplay videos", isOn: Binding(
                     get: { controller.autoplayVideos },
                     set: { controller.setAutoplayVideos($0) }))
-                Text("Start loaded or selected videos as soon as the video and AirPlay receiver are ready.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .settingsDescription("Start loaded or selected videos as soon as the video and AirPlay receiver are ready.")
                 Toggle("Show timeline thumbnails on this Mac", isOn: $showTimelineThumbnails)
-                    .help("Show video frames while hovering or scrubbing. Turning this off stops thumbnail generation; timestamps remain available.")
+                    .settingsDescription("Show video frames while hovering or scrubbing. Turning this off stops thumbnail generation; timestamps remain available.")
                 Toggle("Show a waiting screen on the TV", isOn: Binding(
                     get: { controller.showReceiverWaitingScreen },
                     set: { controller.setShowReceiverWaitingScreen($0) }))
-                Text("When choosing a receiver with no video loaded, show AirThrow on a black background. Stays on until you load a video, press Stop, or leave on the TV.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .settingsDescription("When choosing a receiver with no video loaded, show AirThrow on a black background. Stays on until you load a video, press Stop, or leave on the TV.")
                 Picker("After a video finishes", selection: $behavior) {
                     Text("Keep AirPlay connected").tag(AfterPlaybackBehavior.keepConnected.rawValue)
                     Text("Unload finished video").tag(AfterPlaybackBehavior.unloadVideo.rawValue)
                 }
-                Text(behavior == AfterPlaybackBehavior.unloadVideo.rawValue
+                .settingsDescription(behavior == AfterPlaybackBehavior.unloadVideo.rawValue
                      ? "Unload the video so Apple TV can return to its normal screen."
                      : "Keep the finished video loaded and the receiver available for replay.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             Section("Media preparation") {
                 Picker("Prepared audio", selection: $preparedAudioMode) {
                     Text("Compatible").tag(PreparedAudioMode.compatible.rawValue)
                     Text("Lossless (FLAC)").tag(PreparedAudioMode.lossless.rawValue)
                 }
-                .help("Compatible preserves supported FLAC and Dolby tracks with AAC stereo. Lossless also converts other supported audio to FLAC. Binaural uses AAC stereo. Applies to the next prepared video.")
+                .settingsDescription("Compatible preserves supported FLAC and Dolby tracks with AAC stereo. Lossless also converts other supported audio to FLAC. Binaural uses AAC stereo. Applies to the next prepared video.")
                 Toggle("Avoid video re-encoding", isOn: Binding(
                     get: { !controller.allowVideoConversion },
                     set: { controller.setVideoConversionAllowed(!$0) }))
-                Text("When enabled, keep original video or remux it; audio may still be re-encoded. Upscale and Clean up & upscale are unavailable. Enabling this reloads any video being re-encoded as Original at the current position.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .settingsDescription("When enabled, keep original video or remux it; audio may still be re-encoded. Upscale and Clean up & upscale are unavailable. Enabling this reloads any video being re-encoded as Original at the current position.")
                 Toggle("Prefer higher quality", isOn: Binding(
                     get: { controller.preferQuality },
                     set: { controller.setPreferQuality($0) }))
-                Text("Automatic selection favors quality within your re-encoding preference, even if more processing is needed. Applies to the next load or source change; enhancements are unchanged.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .settingsDescription("Automatic selection favors quality within your re-encoding preference, even if more processing is needed. Applies to the next load or source change; enhancements are unchanged.")
             }
             Section("Upscaling") {
                 UpscalerRankingList(ranking: Binding(
                     get: { upscalerRanking },
                     set: { upscalerRanking = $0; VideoUpscaler.saveRanking($0, defaults: preferences) }),
                     modelReady: controller.superResolutionModelReady)
-                Text("Before upscaling, AirThrow chooses the first available option compatible with the video. Move an AI option above Automatic to prefer it. Applies to the next load.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .settingsDescription("Before upscaling, AirThrow chooses the first available option compatible with the video. Move an AI option above Automatic to prefer it. Applies to the next load.")
                 if SuperResolutionSupport.unavailableReason(.standard) == nil && !controller.superResolutionModelReady {
                     Button(controller.downloadingSuperResolutionModel ? "Downloading model…" : "Download Standard model") {
                         Task { await controller.downloadSuperResolutionModel() }
                     }
                     .disabled(controller.downloadingSuperResolutionModel)
+                    .settingsDescription("macOS downloads and manages the model. It is not included in AirThrow.")
                     if let error = controller.superResolutionDownloadError {
                         Text(error).font(.caption).foregroundStyle(.red)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text("macOS downloads and manages the model. It is not included in AirThrow.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if availableUpscalers.contains(where: \.isAI) {
                     Text("AI models are experimental. Detail and colors may change. Output is SDR, up to 60 fps.")
@@ -185,12 +171,9 @@ struct SettingsView: View {
                     Text("During playback").tag(false)
                     Text("Complete before playback").tag(true)
                 }
-                Text("Applies to the next load when an AI model handles Upscale or Clean up.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text(aiBeforePlayback
+                .settingsDescription("Applies to the next load when an AI model handles Upscale or Clean up. " + (aiBeforePlayback
                      ? "The full video is converted before it becomes ready. Startup can take longer and uses more temporary storage."
-                     : "Playback can wait for new segments if this Mac cannot prepare them fast enough. Some sources require complete preparation.")
-                    .font(.caption).foregroundStyle(.secondary)
+                     : "Playback can wait for new segments if this Mac cannot prepare them fast enough. Some sources require complete preparation."))
             }
             Section("Cleanup") {
                 Picker("Noise reduction", selection: $noiseReduction) {
@@ -205,8 +188,7 @@ struct SettingsView: View {
                         .tag(CleanupNoiseReduction.appleTemporal.rawValue)
                         .disabled(TemporalNoiseFilterSupport.unavailableReason != nil)
                 }
-                Text("Applies to the next load when you choose Clean up and upscale in Video options. Debanding remains enabled with either method.")
-                    .font(.caption).foregroundStyle(.secondary)
+                .settingsDescription("Applies to the next load when you choose Clean up and upscale in Video options. Debanding remains enabled with either method.")
                 if let reason = TemporalNoiseFilterSupport.unavailableReason {
                     Text(reason).font(.caption).foregroundStyle(.secondary)
                 }
@@ -217,6 +199,7 @@ struct SettingsView: View {
                         Text("\(value) GB").tag(value)
                     }
                 }
+                .settingsDescription("Copies video in parts within this space limit. Audio may be converted per part; indexed Matroska text subtitles remain selectable. Works with local files and compatible remote shares.")
                 if !retainAll {
                     Picker("Playback cache window", selection: $windowSeconds) {
                         Text("30 seconds").tag(30)
@@ -225,24 +208,18 @@ struct SettingsView: View {
                         Text("5 minutes").tag(300)
                         Text("10 minutes").tag(600)
                     }
-                    Text("Faster preparation can buffer beyond this window, up to the preparation space limit. Changes apply to the next load.")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .settingsDescription("Faster preparation can buffer beyond this window, up to the preparation space limit. Changes apply to the next load.")
                 }
                 Toggle("Keep all prepared video", isOn: $retainAll)
+                    .settingsDescription("Keep prepared segments instead of discarding older ones, within the preparation space limit.")
                 Toggle("Prepare the whole file before playback", isOn: $completeFile)
-                    .help("Compatibility backup. Uses more space and delays playback; applies to the next load.")
-                Text("Copies video in parts within the preparation space limit. Audio may be converted per part; indexed Matroska text subtitles remain selectable. Works with local files and compatible remote shares.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .settingsDescription("Compatibility backup. Uses more space and delays playback; applies to the next load.")
             }
             Section("Xtream catalogs") {
                 Toggle("Save catalogs between app launches", isOn: Binding(
                     get: { controller.saveXtreamCatalogs },
                     set: { controller.setSaveXtreamCatalogs($0) }))
-                Text("Reuse downloaded Live, Films and Series catalogs when reopening AirThrow. Use Refresh to update them. Turning this off removes saved catalogs.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .settingsDescription("Reuse downloaded Live, Films and Series catalogs when reopening AirThrow. Use Refresh to update them. Turning this off removes saved catalogs.")
             }
             Section("Cookies") {
                 CookieSourceView(cookieStatus: cookieStatus)
@@ -251,14 +228,10 @@ struct SettingsView: View {
                 Toggle("Play locally with AVPlayer", isOn: Binding(
                     get: { controller.localDebugPlayback }, set: { controller.setLocalDebugPlayback($0) }))
                     .disabled(controller.player.isExternalPlaybackActive)
-                Text("Use the same player, loading, seeking and source switching in a local video window. Changing output stops the current video. Disconnect AirPlay first. This session-only mode does not emulate the receiver or network transport.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .settingsDescription("Use the same player, loading, seeking and source switching in a local video window. Changing output stops the current video. Disconnect AirPlay first. This session-only mode does not emulate the receiver or network transport.")
                 Toggle("Record playback log", isOn: Binding(
                     get: { controller.playbackLogEnabled }, set: { controller.setPlaybackLogEnabled($0) }))
-                Text("Save playback timing, buffering, codec and preparation diagnostics on this Mac. Excludes video titles, source URLs and credentials. Keeps up to 4 MB across two files.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .settingsDescription("Save playback timing, buffering, codec and preparation diagnostics on this Mac. Excludes video titles, source URLs and credentials. Keeps up to 4 MB across two files.")
                 Button("Show playback logs in Finder") {
                     Task { await controller.showPlaybackLogs() }
                 }
@@ -352,6 +325,17 @@ private struct UpscalerRankingList: View {
 }
 
 private extension View {
+    func settingsDescription(_ description: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            self
+            Text(description)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder
     func settingsScrollEdgeEffect() -> some View {
         if #available(macOS 26, *) {
@@ -381,6 +365,7 @@ private struct CookieSourceView: View {
             Text("Cookies file").tag("file")
         }
         .pickerStyle(.menu)
+        .settingsDescription(sourceDescription)
         .task(id: probeKey) { refresh() }
         if cookieMode == "browser" {
             Picker("Browser", selection: $cookieBrowser) {
@@ -434,21 +419,16 @@ private struct CookieSourceView: View {
             Button("Recheck") { refresh() }
                 .disabled(isChecking)
         }
-        Text(cookieMode == "file"
-             ? "Recognized services are detected automatically. Only the loaded website’s cookies are used."
-             : "Public links work without cookies. Browser extraction reads only the selected services.")
-            .font(.caption).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        if cookieMode == "browser" {
-            Text("Safari needs Full Disk Access; Chrome-family browsers may ask for Keychain access.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        if cookieMode != "none" {
-            Text("Changes apply to the next load. Detected cookies do not guarantee sign-in or receiver playback.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+    }
+
+    private var sourceDescription: String {
+        let explanation = cookieMode == "file"
+            ? "Recognized services are detected automatically. Only the loaded website’s cookies are used."
+            : "Public links work without cookies. Browser extraction reads only the selected services."
+        return [explanation,
+                cookieMode == "browser" ? "Safari needs Full Disk Access; Chrome-family browsers may ask for Keychain access." : nil,
+                cookieMode != "none" ? "Changes apply to the next load. Detected cookies do not guarantee sign-in or receiver playback." : nil]
+            .compactMap { $0 }.joined(separator: " ")
     }
 
     private var selectedServices: Set<WebsiteService> { WebsiteCookiePreference.selectedServices(cookieServices) }
