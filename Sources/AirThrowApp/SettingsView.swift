@@ -138,6 +138,11 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Section("Media preparation") {
+                Picker("Prepared audio", selection: $preparedAudioMode) {
+                    Text("Compatible").tag(PreparedAudioMode.compatible.rawValue)
+                    Text("Lossless (FLAC)").tag(PreparedAudioMode.lossless.rawValue)
+                }
+                .help("Compatible preserves supported FLAC and Dolby tracks with AAC stereo. Lossless also converts other supported audio to FLAC. Binaural uses AAC stereo. Applies to the next prepared video.")
                 Toggle("Avoid video re-encoding", isOn: Binding(
                     get: { !controller.allowVideoConversion },
                     set: { controller.setVideoConversionAllowed(!$0) }))
@@ -150,17 +155,6 @@ struct SettingsView: View {
                 Text("Automatic selection favors quality within your re-encoding preference, even if more processing is needed. Applies to the next load or source change; enhancements are unchanged.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            Section {
-                DisclosureGroup("Advanced preparation") {
-                    Picker("Prepared audio", selection: $preparedAudioMode) {
-                        Text("Compatible").tag(PreparedAudioMode.compatible.rawValue)
-                        Text("Lossless (FLAC)").tag(PreparedAudioMode.lossless.rawValue)
-                    }
-                    .help("Compatible preserves supported FLAC and Dolby tracks with AAC stereo. Lossless also converts other supported audio to FLAC. Binaural uses AAC stereo. Applies to the next prepared video.")
-                    Toggle("Prepare the whole file before playback", isOn: $completeFile)
-                        .help("Compatibility backup. Uses more space and delays playback; applies to the next load.")
-                }
             }
             Section("Upscaling") {
                 UpscalerRankingList(ranking: Binding(
@@ -236,6 +230,8 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Toggle("Keep all prepared video", isOn: $retainAll)
+                Toggle("Prepare the whole file before playback", isOn: $completeFile)
+                    .help("Compatibility backup. Uses more space and delays playback; applies to the next load.")
                 Text("Copies video in parts within the preparation space limit. Audio may be converted per part; indexed Matroska text subtitles remain selectable. Works with local files and compatible remote shares.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
