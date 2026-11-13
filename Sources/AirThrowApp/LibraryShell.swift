@@ -18,7 +18,6 @@ struct LibraryShell: View {
     @ObservedObject var presentation: ControllerPresentation
     @ObservedObject var cookieStatus: CookieStatusModel
     @State private var settingsPage: SettingsPage = .playback
-    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var networkLibrary: NetworkLibraryModel
     @State private var networkSelection: NetworkLibrarySelection?
     @State private var selectedVideoPlaylistID: UUID?
@@ -226,37 +225,18 @@ struct LibraryShell: View {
         .accessibilityLabel(presentation.settingsVisible ? "Settings" : "Library")
     }
 
-    private var settingsSidebarForeground: Color { colorScheme == .dark ? .white : .black }
-
     private var settingsSidebar: some View {
         List(selection: $settingsPage) {
             Section {
-                Button {
+                Button("Back to Library", systemImage: "chevron.backward") {
                     presentation.settingsVisible = false
-                } label: {
-                    Label {
-                        Text("Back to Library")
-                    } icon: {
-                        Image(systemName: "chevron.backward")
-                            .foregroundStyle(settingsSidebarForeground)
-                    }
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(settingsSidebarForeground)
             }
-            Section {
+            Section("Settings") {
                 ForEach(SettingsPage.allCases) { page in
-                    Label {
-                        Text(page.rawValue)
-                    } icon: {
-                        Image(systemName: page.symbol)
-                            .foregroundStyle(settingsPage == page ? Color.white : settingsSidebarForeground)
-                    }
-                    .foregroundStyle(settingsPage == page ? Color.white : settingsSidebarForeground)
-                    .tag(page)
+                    Label(page.rawValue, systemImage: page.symbol).tag(page)
                 }
-            } header: {
-                Text("Settings").foregroundStyle(settingsSidebarForeground.opacity(0.65))
             }
         }
     }
