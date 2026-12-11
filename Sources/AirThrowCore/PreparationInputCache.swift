@@ -23,7 +23,7 @@ actor PreparationInputCache {
     private var loads: [Int64: Load] = [:]
     // Without validators, retain only the current block of each HTTP response.
     // Never reuse those bytes for a later probe, seek or preparation job.
-    private var scopedBlocks: [UUID: (index: Int64, data: Data)] = [:]
+    private var scopedBlocks: [UUID: (offset: Int64, data: Data)] = [:]
     private var scopeOrder: [UUID] = []
     // A nested relay allows four connections per peer. Share one budget across
     // block fetches and metadata, reserving a slot for short index reads and
@@ -106,7 +106,7 @@ actor PreparationInputCache {
     }
     /// Container tables can exceed one small range. Keep their exact span in
     /// the reserved slot instead of expanding them to a speculative media block.
-    func readMetadata(offset: Int64, count: Int) async throws -> Data {
+    func readMetadata(offset: Int64, count: Int, media: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         guard !stopped, offset >= 0, count > 0, count <= 32 * 1024 * 1024,
               offset <= size - Int64(count) else { throw PreparationFailure.unsupported }
@@ -114,7 +114,7 @@ actor PreparationInputCache {
         if let data = blocks[index], count <= data.count - local {
             return data.subdata(in: local..<local + count)
         }
-        while directReads + loads.count >= maximumTransfers {
+        while directReads + loads.count >= (media ? maximumBlockLoads : maximumTransfers) {
             try await Task.sleep(for: .milliseconds(2))
             guard !stopped else { throw CancellationError() }
         }
@@ -126,7 +126,7 @@ actor PreparationInputCache {
         guard !stopped else { throw CancellationError() }
         return data
     }
-    func read(offset: Int64, maximum: Int, scope: UUID? = nil, requestEnd: Int64? = nil, requestStart: Int64? = nil) async throws -> Data {
+    func read(offset: Int64, maximum: Int, scope: UUID? = nil, requestEnd: Int64? = nil, requestStart: Int64? = nil, bounded: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         guard !stopped, offset >= 0, offset < size, maximum > 0 else { throw PreparationFailure.unsupported }
         let index = offset / Int64(blockBytes)
@@ -137,18 +137,26 @@ actor PreparationInputCache {
         // Classify the original HTTP response, not its shrinking tail: otherwise
         // every 64 KiB read near EOF becomes another NAS round trip.
         let requested = min(size - 1, requestEnd ?? (size - 1)) - (requestStart ?? offset) + 1
-        if requested <= 64 * 1024 && loads[index] == nil && blocks[index] == nil && scope.flatMap({ scopedBlocks[$0]?.index }) != index {
-            while directReads + loads.count >= maximumTransfers {
-                try await Task.sleep(for: .milliseconds(2))
-                guard !stopped else { throw CancellationError() }
+        if validator == nil {
+            if let scope, let block = scopedBlocks[scope], offset >= block.offset,
+               offset - block.offset < block.data.count {
+                let local = Int(offset - block.offset)
+                return block.data.subdata(in: local..<local + min(maximum, block.data.count - local, Int(remaining)))
             }
-            directReads += 1
-            defer { directReads -= 1 }
-            let data = try await Self.fetch(session: session, url: url, headers: headers, size: size, validator: validator,
-                                           validatorHeader: validatorHeader, offset: offset, count: min(maximum, Int(remaining)))
-            try Task.checkCancellation()
-            guard !stopped else { throw CancellationError() }
-            return data
+            // An open-ended probe often closes immediately after the container header.
+            // Start at the exact seek offset and only grow after sequential demand.
+            let initial = offset < 384 * 1024 && !bounded ? 128 * 1024 : max(blockBytes, 1024 * 1024)
+            let limit = bounded && requested <= 2 * 1024 * 1024 ? Int(requested) : initial
+            let data = try await readMetadata(offset: offset, count: min(limit, Int(remaining)), media: true)
+            if let scope {
+                scopedBlocks[scope] = (offset, data)
+                scopeOrder.removeAll { $0 == scope }; scopeOrder.append(scope)
+                while scopeOrder.count > maximumBlocks { scopedBlocks[scopeOrder.removeFirst()] = nil }
+            }
+            return data.prefix(maximum)
+        }
+        if requested <= 64 * 1024 && loads[index] == nil && blocks[index] == nil {
+            return try await readMetadata(offset: offset, count: min(maximum, Int(remaining)))
         }
         // Never cancel another consumer's demand when seeking. Await one bounded
         // transfer before starting another; speculative work only uses free slots.
@@ -159,19 +167,13 @@ actor PreparationInputCache {
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
         }
-        let scoped = scope.flatMap { scopedBlocks[$0] }
-        let existing = validator == nil ? (scoped?.index == index ? scoped?.data : nil) : blocks[index]
+        let existing = blocks[index]
         let data: Data
         if let existing { data = existing }
         else { data = try await resolve(index, job: load(index)) }
         try Task.checkCancellation()
         remember(data, index: index)
-        if validator == nil, let scope {
-            scopedBlocks[scope] = (index, data)
-            scopeOrder.removeAll { $0 == scope }; scopeOrder.append(scope)
-            while scopeOrder.count > maximumBlocks { scopedBlocks[scopeOrder.removeFirst()] = nil }
-        }
-        for ahead in 1...2 where validator != nil && index + Int64(ahead) <= (size - 1) / Int64(blockBytes) {
+        for ahead in 1...2 where index + Int64(ahead) <= (size - 1) / Int64(blockBytes) {
             let next = index + Int64(ahead)
             if blocks[next] == nil && loads[next] == nil && loads.count < maximumBlockLoads && loads.count + directReads < maximumTransfers { _ = try load(next) }
         }

@@ -106,6 +106,8 @@ def main():
         for i in range(9):
             count = sum(r['name'] == f'timeline{i}.ts' for r in observed)
             if count != (3 if i == 0 else 2): raise RuntimeError(f'Unexpected VOD segment reads for {i}: {count}')
+        streamed = [(r['start'], r['end']) for r in observed if r['name'] == 'uncached.bin' and r['end'] > 65535 and r['end'] > r['start']]
+        if streamed != [(123, 1200000)]: raise RuntimeError('Unvalidated range split into multiple upstream reads')
         ranges = [(r['start'], r['end']) for r in observed if r['name'] == 'bytes.bin' and r['end'] > r['start']]
         if len(ranges) != len(set(ranges)) or len(ranges) > 8: raise RuntimeError('Range cache fetched duplicate blocks')
         peers = {r['peer'] for r in observed if r['name'] == 'bytes.bin' and r['end'] > r['start']}

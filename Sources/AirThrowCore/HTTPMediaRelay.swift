@@ -489,7 +489,7 @@ final class HTTPRelayStream {
                     while pendingBytes > readAheadBytes / 2 {
                         try Task.checkCancellation(); try await Task.sleep(for: .milliseconds(2))
                     }
-                    let data = try await cache.read(offset: offset, maximum: Int(min(64 * 1024, end - offset + 1)), scope: scope, requestEnd: end, requestStart: start)
+                    let data = try await cache.read(offset: offset, maximum: Int(min(64 * 1024, end - offset + 1)), scope: scope, requestEnd: end, requestStart: start, bounded: range?.hasSuffix("-") == false)
                     received(data); offset += Int64(data.count)
                 }
                 completed(nil)

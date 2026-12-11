@@ -85,7 +85,12 @@ import Foundation
             do {
                 let response = try await get(testRelay.url!, range: "bytes=0-65535")
                 try check(response.1.statusCode == (name == "changed.bin" ? 502 : 206), "Changed source or streaming fallback")
-                if name == "uncached.bin" { try check(response.0 == Data((0..<65536).map { UInt8($0 % 251) }), "Streaming fallback bytes") }
+                if name == "uncached.bin" {
+                    try check(response.0 == Data((0..<65536).map { UInt8($0 % 251) }), "Streaming fallback bytes")
+                    let large = try await get(testRelay.url!, range: "bytes=123-1200000")
+                    try check(large.1.statusCode == 206 && large.0 == Data((123...1200000).map { UInt8($0 % 251) }),
+                              "Unvalidated response changed across block boundaries")
+                }
             } catch { testRelay.stop(); throw error }
             testRelay.stop()
         }
