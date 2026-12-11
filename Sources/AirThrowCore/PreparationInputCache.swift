@@ -9,6 +9,7 @@ actor PreparationInputCache {
     nonisolated let mime: String
     nonisolated let validator: String?
     nonisolated let validatorHeader: String?
+    private let session = ChunkedBody.session(timeout: 15, resourceTimeout: 30)
     private let url: URL
     private let headers: [String: String]
     // Small blocks on small inputs; larger bounded transfers amortize NAS RTT
@@ -63,20 +64,21 @@ actor PreparationInputCache {
         guard !stopped, index >= 0, index * Int64(blockBytes) < size else { throw CancellationError() }
         let offset = index * Int64(blockBytes), count = Int(min(Int64(blockBytes), size - offset))
         let url = url, headers = headers, size = size, validator = validator, validatorHeader = validatorHeader, id = UUID()
+        let session = session
         let task = Task<Data, Error> {
-            try await Self.fetch(url: url, headers: headers, size: size, validator: validator,
+            try await Self.fetch(session: session, url: url, headers: headers, size: size, validator: validator,
                                  validatorHeader: validatorHeader, offset: offset, count: count)
         }
         let result = Load(id: id, task: task); loads[index] = result; return result
     }
-    private static func fetch(url: URL, headers: [String: String], size: Int64,
+    private static func fetch(session: URLSession, url: URL, headers: [String: String], size: Int64,
                               validator: String?, validatorHeader: String?, offset: Int64, count: Int) async throws -> Data {
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
             for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             request.setValue("bytes=\(offset)-\(offset + Int64(count) - 1)", forHTTPHeaderField: "Range")
             request.setValue(validator, forHTTPHeaderField: "If-Range")
-            let (data, response) = try await ChunkedBody.fetch(request, maximum: count, timeout: 15, resourceTimeout: 30, redirect: { _, _ in nil })
+            let (data, response) = try await ChunkedBody.fetch(request, maximum: count, timeout: 15, resourceTimeout: 30, session: session, redirect: { _, _ in nil })
             guard response.statusCode == 206, data.count == count,
                   response.value(forHTTPHeaderField: "Content-Range") == "bytes \(offset)-\(offset + Int64(count) - 1)/\(size)",
                   (validatorHeader.map { response.value(forHTTPHeaderField: $0) == validator } ?? true) else {
@@ -118,7 +120,7 @@ actor PreparationInputCache {
         }
         directReads += 1
         defer { directReads -= 1 }
-        let data = try await Self.fetch(url: url, headers: headers, size: size, validator: validator,
+        let data = try await Self.fetch(session: session, url: url, headers: headers, size: size, validator: validator,
                                        validatorHeader: validatorHeader, offset: offset, count: count)
         try Task.checkCancellation()
         guard !stopped else { throw CancellationError() }
@@ -135,14 +137,14 @@ actor PreparationInputCache {
         // Classify the original HTTP response, not its shrinking tail: otherwise
         // every 64 KiB read near EOF becomes another NAS round trip.
         let requested = min(size - 1, requestEnd ?? (size - 1)) - (requestStart ?? offset) + 1
-        if requested <= 64 * 1024 && blocks[index] == nil && scope.flatMap({ scopedBlocks[$0]?.index }) != index {
+        if requested <= 64 * 1024 && loads[index] == nil && blocks[index] == nil && scope.flatMap({ scopedBlocks[$0]?.index }) != index {
             while directReads + loads.count >= maximumTransfers {
                 try await Task.sleep(for: .milliseconds(2))
                 guard !stopped else { throw CancellationError() }
             }
             directReads += 1
             defer { directReads -= 1 }
-            let data = try await Self.fetch(url: url, headers: headers, size: size, validator: validator,
+            let data = try await Self.fetch(session: session, url: url, headers: headers, size: size, validator: validator,
                                            validatorHeader: validatorHeader, offset: offset, count: min(maximum, Int(remaining)))
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
@@ -178,5 +180,5 @@ actor PreparationInputCache {
         return data.subdata(in: local..<local + count)
     }
     func release(scope: UUID) { scopedBlocks[scope] = nil; scopeOrder.removeAll { $0 == scope } }
-    func stop() { scopedBlocks.removeAll(); scopeOrder.removeAll(); stopped = true; loads.values.forEach { $0.task.cancel() }; loads.removeAll(); blocks.removeAll(); order.removeAll() }
+    func stop() { session.invalidateAndCancel(); scopedBlocks.removeAll(); scopeOrder.removeAll(); stopped = true; loads.values.forEach { $0.task.cancel() }; loads.removeAll(); blocks.removeAll(); order.removeAll() }
 }

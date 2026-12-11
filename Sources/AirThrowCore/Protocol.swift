@@ -985,12 +985,25 @@ public enum MenuModel {
 enum ChunkedBody {
     struct Overflow: Error {}
 
+    static func session(timeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = resourceTimeout
+        return URLSession(configuration: config)
+    }
+
     static func fetch(_ request: URLRequest, maximum: Int, allowPartial: Bool = false,
-                      timeout: TimeInterval = 60, resourceTimeout: TimeInterval = 90,
+                      timeout: TimeInterval = 60, resourceTimeout: TimeInterval = 90, session: URLSession? = nil,
                       redirect: (@Sendable (HTTPURLResponse, URLRequest) -> URLRequest?)? = nil,
                       challenge: (@Sendable (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?))? = nil) async throws -> (Data, HTTPURLResponse) {
         let collector = Collector(maximum: maximum, allowPartial: allowPartial, redirect: redirect, challenge: challenge)
-        return try await collector.run(request, timeout: timeout, resourceTimeout: resourceTimeout)
+        let client = session ?? Self.session(timeout: timeout, resourceTimeout: resourceTimeout)
+        defer { if session == nil { client.finishTasksAndInvalidate() } }
+        return try await collector.run(request, session: client)
     }
 
     private final class Collector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -1014,16 +1027,9 @@ enum ChunkedBody {
             self.challenge = challenge
         }
 
-        func run(_ request: URLRequest, timeout: TimeInterval, resourceTimeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
-            let config = URLSessionConfiguration.ephemeral
-            config.httpCookieStorage = nil
-            config.urlCredentialStorage = nil
-            config.urlCache = nil
-            config.httpShouldSetCookies = false
-            config.timeoutIntervalForRequest = timeout
-            config.timeoutIntervalForResource = resourceTimeout
-            let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        func run(_ request: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse) {
             let task = session.dataTask(with: request)
+            task.delegate = self
             self.task = task
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
@@ -1037,12 +1043,12 @@ enum ChunkedBody {
             }
         }
 
-        private func finish(_ result: Result<(Data, HTTPURLResponse), Error>, session: URLSession) {
+        private func finish(_ result: Result<(Data, HTTPURLResponse), Error>) {
             lock.lock()
             let continuation = self.continuation
             self.continuation = nil
             lock.unlock()
-            session.finishTasksAndInvalidate()
+            task = nil
             continuation?.resume(with: result)
         }
 
@@ -1094,13 +1100,13 @@ enum ChunkedBody {
             let overflow = self.overflow
             lock.unlock()
             if overflow, !allowPartial {
-                finish(.failure(Overflow()), session: session)
+                finish(.failure(Overflow()))
             } else if let response, error == nil || (allowPartial && overflow) {
-                finish(.success((body, response)), session: session)
+                finish(.success((body, response)))
             } else if let error = error as? URLError, error.code == .cancelled {
-                finish(.failure(CancellationError()), session: session)
+                finish(.failure(CancellationError()))
             } else {
-                finish(.failure(error ?? URLError(.badServerResponse)), session: session)
+                finish(.failure(error ?? URLError(.badServerResponse)))
             }
         }
     }

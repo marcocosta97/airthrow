@@ -185,6 +185,7 @@ public final class HTTPMediaRelay {
     private var previewBudget: TimelinePreviewReadBudget?
     private var server: MediaHTTPServer?
     private var routes = RelayRoutes()
+    private let connections = HTTPMediaTransfer.Pool()
     private var streams: [UUID: HTTPRelayStream] = [:]
     private var finishedDiagnostics = LivePipelineDiagnostics()
     public var diagnostics: LivePipelineDiagnostics {
@@ -272,7 +273,7 @@ public final class HTTPMediaRelay {
         let id = UUID()
         let stream = HTTPRelayStream(url: upstream, method: method, headers: inputHeaders,
             credentials: credentials, origin: source, sourceHeaders: sourceHeaders, readAheadBytes: readAheadBytes,
-            originKinds: originKinds, previewSize: previewBudget?.size,
+            originKinds: originKinds, pool: connections, previewSize: previewBudget?.size,
             preparationCache: upstream == source ? preparationCache : nil, rewrite: { [weak self] data, base in
                 guard let self else { throw CancellationError() }
                 return try self.rewrite(data, base: base, routePath: path)
@@ -388,7 +389,7 @@ final class HTTPRelayStream {
 
     init(url: URL, method: String, headers: [String: String], credentials: HTTPLoginCredentials?,
          origin: URL? = nil, sourceHeaders: [String: String] = [:], readAheadBytes: Int = 256 * 1024,
-         originKinds: Set<RelayAddress.Kind>? = nil, previewSize: Int64? = nil, preparationCache: PreparationInputCache? = nil, rewrite: @escaping (Data, URL) throws -> Data,
+         originKinds: Set<RelayAddress.Kind>? = nil, pool: HTTPMediaTransfer.Pool? = nil, previewSize: Int64? = nil, preparationCache: PreparationInputCache? = nil, rewrite: @escaping (Data, URL) throws -> Data,
          send: @escaping (Data, @escaping @MainActor @Sendable () -> Void) -> Void, finish: @escaping () -> Void) {
         self.method = method; self.rewrite = rewrite; self.send = send; self.finish = finish
         self.readAheadBytes = min(8 * 1024 * 1024, max(256 * 1024, readAheadBytes))
@@ -407,7 +408,7 @@ final class HTTPRelayStream {
         if !knownPlaylist, method == "GET" {
             for name in ["range", "if-range"] { if let value = headers[name] { request.setValue(value, forHTTPHeaderField: name) } }
         }
-        transfer = HTTPMediaTransfer(request: request, credentials: credentials, origin: origin ?? url, originKinds: originKinds)
+        transfer = HTTPMediaTransfer(request: request, credentials: credentials, origin: origin ?? url, originKinds: originKinds, pool: pool)
         transfer.response = { [weak self] response in self?.received(response) ?? false }
         transfer.data = { [weak self] data in self?.received(data) }
         transfer.completed = { [weak self] error in self?.completed(error) }

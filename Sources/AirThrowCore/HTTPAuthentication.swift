@@ -39,12 +39,23 @@ public enum HTTPLoginFailure: Error {
     }
 }
 
-/// Each task owns an ephemeral session. Credentials are offered only to the exact
+/// Each transfer leases an isolated ephemeral session. Credentials are offered only to the exact
 /// origin, realm and authentication method that requested them; never to a proxy.
 /// A serial worker queue gates data delivery on downstream capacity. Merely
 /// suspending a URLSession task does not drain already queued delegate callbacks.
 @MainActor
 final class HTTPMediaTransfer: NSObject, URLSessionDataDelegate {
+    // A suspended reader can block its serial delegate queue. Lease one session
+    // per active transfer and reuse only idle connections within this relay.
+    @MainActor final class Pool {
+        private var idle: [URLSession] = []
+        func take() -> URLSession {
+            idle.popLast() ?? ChunkedBody.session(timeout: 15, resourceTimeout: 24 * 60 * 60)
+        }
+        func recycle(_ session: URLSession) { idle.append(session) }
+        deinit { for session in idle { session.invalidateAndCancel() } }
+    }
+    private let pool: Pool?
     private var session: URLSession?
     private var task: URLSessionDataTask?
     private let credentials: HTTPLoginCredentials?
@@ -58,22 +69,16 @@ final class HTTPMediaTransfer: NSObject, URLSessionDataDelegate {
     var data: ((Data) -> Void)?
     var completed: ((Error?) -> Void)?
 
-    init(request: URLRequest, credentials: HTTPLoginCredentials?, origin: URL? = nil, originKinds: Set<RelayAddress.Kind>? = nil) {
+    init(request: URLRequest, credentials: HTTPLoginCredentials?, origin: URL? = nil, originKinds: Set<RelayAddress.Kind>? = nil, pool: Pool? = nil) {
+        self.pool = pool
         self.credentials = credentials
         self.target = request.url; self.originKinds = originKinds
         self.origin = origin ?? request.url ?? URL(string: "https://invalid.invalid/")!
         super.init()
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
-        config.httpShouldSetCookies = false
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 24 * 60 * 60
-        let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
-        queue.qualityOfService = .utility
-        let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+        let session = pool?.take() ?? ChunkedBody.session(timeout: 15, resourceTimeout: 24 * 60 * 60)
         self.session = session
         task = session.dataTask(with: request)
+        task?.delegate = self
     }
 
     func start() {
@@ -173,7 +178,8 @@ final class HTTPMediaTransfer: NSObject, URLSessionDataDelegate {
             let callback = completed
             response = nil; data = nil; completed = nil
             self.task = nil; self.session = nil
-            session.finishTasksAndInvalidate()
+            if let pool, error == nil { pool.recycle(session) }
+            else { session.finishTasksAndInvalidate() }
             callback?(error)
         }
     }

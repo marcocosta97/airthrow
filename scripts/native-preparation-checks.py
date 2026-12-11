@@ -84,7 +84,7 @@ def main():
             if requested: self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
             self.end_headers()
             if body:
-                with lock: observed.append(dict(name=name, start=start, end=end, at=time.monotonic()))
+                with lock: observed.append(dict(name=name, start=start, end=end, peer=self.client_address[1], at=time.monotonic()))
                 try:
                     # Fixed per-request latency makes speculative fetching observable.
                     time.sleep(.015)
@@ -102,6 +102,8 @@ def main():
         if result.returncode: raise RuntimeError(f'Checks failed; see {folder}')
         ranges = [(r['start'], r['end']) for r in observed if r['name'] == 'bytes.bin' and r['end'] > r['start']]
         if len(ranges) != len(set(ranges)) or len(ranges) > 8: raise RuntimeError('Range cache fetched duplicate blocks')
+        peers = {r['peer'] for r in observed if r['name'] == 'bytes.bin' and r['end'] > r['start']}
+        if len(peers) >= len(ranges): raise RuntimeError('No HTTP connection reuse across cached blocks')
         for file in sorted(folder.glob('*-*.mp4')) + sorted(folder.glob('*-*.ts')):
             if not any(x in file.name for x in ('-local-', '-remote-')): continue
             metadata = json.loads(run(['ffprobe', '-v', 'error', '-show_streams', '-count_frames', '-of', 'json', file]).stdout)
