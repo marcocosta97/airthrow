@@ -1202,14 +1202,14 @@ struct SourceChoiceChecks {
         await controller.shutdownAndWait()
     }
     static func audioAdjustmentTargetPreflight(videoURL: URL) async throws {
-        let file = MediaCandidate(source: ResolvedSource(url: videoURL, delivery: .file), id: "audio-file", height: 1080)
+        let file = MediaCandidate(source: ResolvedSource(url: videoURL, delivery: .file), id: "audio-file", height: 2160)
         let hls = MediaCandidate(source: ResolvedSource(url: videoURL, delivery: .hls), id: "audio-hls", height: 720)
         let name = "AirThrow.AudioTargetChecks." + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let controller = PlaybackController(showReceiverWaitingScreen: false,
             resolveCandidates: { _ in [file, hls] }, historyStore: MediaHistoryStore(defaults: nil),
-            allowVideoConversion: false, preferQuality: false, playbackDefaults: defaults,
+            allowVideoConversion: true, preferQuality: false, playbackDefaults: defaults,
             xtreamCatalogDefaults: defaults, integratesWithSystemPlayback: false)
         try controller.load(videoURL.absoluteString)
         let state = try await settle(controller)
@@ -1222,10 +1222,20 @@ struct SourceChoiceChecks {
             try controller.applyVideoOptions(sourceID: target.id, enhancement: .original, output4K: false,
                                              audioProcessing: .init(nightMode: true))
         }
-        try check(controller.player.currentItem === item && !controller.audioProcessing.isActive,
-                  "Rejected target audio adjustment interrupted current playback")
+        try failure(.unsupportedOperation) {
+            try controller.applyVideoOptions(sourceID: target.id, enhancement: .original, output4K: false,
+                                             recognizeImageSubtitles: true)
+        }
+        try check(controller.requires4KOutput, "The original fixture was not identified as 4K")
+        try failure(.unsupportedOperation) {
+            try controller.applyVideoOptions(sourceID: nil, enhancement: .cleanup1080, output4K: false,
+                                             recognizeImageSubtitles: true)
+        }
+        try check(controller.player.currentItem === item && !controller.audioProcessing.isActive
+                  && !controller.recognizeImageSubtitles && controller.snapshot.videoEnhancement == .original,
+                  "Rejected audio, OCR or resolution changes interrupted current playback")
         await controller.shutdownAndWait()
-        print("PASS audio adjustments validate target presentation before replacing current playback")
+        print("PASS audio and OCR options validate the target presentation and enhancement before replacing playback")
     }
 
 }

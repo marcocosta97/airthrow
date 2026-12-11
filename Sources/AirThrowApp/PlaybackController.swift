@@ -1391,10 +1391,7 @@ final class PlaybackController: ObservableObject {
             ?? (output4K || requires4KOutput(for: sourceID))
         let processing = audioProcessing ?? self.audioProcessing
         let recognizeImages = recognizeImageSubtitles ?? self.recognizeImageSubtitles
-        if recognizeImages, snapshot.isLive || selectedSource?.delivery == .hls {
-            throw AppFailure(.unsupportedOperation, "Image subtitle OCR requires finite file-based video.")
-        }
-        if processing.isActive {
+        if processing.isActive || recognizeImages {
             let target: ResolvedSource?
             if sourceID == "automatic" {
                 target = try MediaSelector.select(sourceCandidates, policy: conversionPolicy, preferQuality: preferQuality)
@@ -1404,21 +1401,19 @@ final class PlaybackController: ObservableObject {
                 }
                 target = sourceCandidates[index].source
             } else { target = selectedSource }
-            guard target?.isLive != true, enhancement == .original, target?.delivery != .hls else {
+            let fileBased = target?.isLive != true && target?.delivery != .hls && (sourceID != nil || !snapshot.isLive)
+            if recognizeImages, !fileBased {
+                throw AppFailure(.unsupportedOperation, "Image subtitle OCR requires finite file-based video.")
+            }
+            if processing.isActive, !fileBased || enhancement != .original {
                 throw AppFailure(.unsupportedOperation, "Audio adjustments require file-based, on-demand video at Original quality.")
             }
         }
-        if sourceID == nil, processing != self.audioProcessing || recognizeImages != self.recognizeImageSubtitles {
-            let pinned = selectedSource.flatMap { Self.candidate(presenting: $0, in: sourceCandidates) }?.id
-            startLoad(url, preservingQueue: queue != nil, titleOverride: title, sourceChoice: sourceChoice,
-                      changingSource: true, enhancement: enhancement, upscaler: upscaler ?? videoUpscaler,
-                      enhancementOutput4K: target4K, pinnedSourceID: pinned, audioProcessing: processing, recognizeImageSubtitles: recognizeImages)
-            return
-        }
         if sourceID == nil {
             if enhancement != videoEnhancement || (upscaler != nil && upscaler != videoUpscaler)
-                || (upscaler == nil && enhancement != .original && enhancement != videoEnhancement) {
-                try selectEnhancement(enhancement, upscaler: upscaler)
+                || processing != self.audioProcessing || recognizeImages != self.recognizeImageSubtitles {
+                try selectEnhancement(enhancement, upscaler: upscaler, output4K: target4K,
+                                      audioProcessing: processing, recognizeImageSubtitles: recognizeImages)
             }
             enhancementOutput4K = target4K
             refresh()
@@ -1464,14 +1459,18 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    func selectEnhancement(_ enhancement: VideoEnhancement, upscaler: VideoUpscaler? = nil) throws {
+    func selectEnhancement(_ enhancement: VideoEnhancement, upscaler: VideoUpscaler? = nil,
+                           output4K: Bool? = nil, audioProcessing: AudioProcessingOptions? = nil,
+                           recognizeImageSubtitles: Bool? = nil) throws {
         try requireEnhancementAllowed(enhancement)
         let url = try requireDiscoveredSource()
         try requireOnDemand()
         let follows = upscaler == nil && enhancement != .original
         let backend = upscaler ?? (follows ? SuperResolutionSupport.firstAvailable() : videoUpscaler)
-        guard enhancement != videoEnhancement || (!follows && backend != videoUpscaler) else { return }
-        if enhancement == .original && videoEnhancement == .original {
+        let optionsChanged = (audioProcessing ?? self.audioProcessing) != self.audioProcessing
+            || (recognizeImageSubtitles ?? self.recognizeImageSubtitles) != self.recognizeImageSubtitles
+        guard enhancement != videoEnhancement || (!follows && backend != videoUpscaler) || optionsChanged else { return }
+        if enhancement == .original && videoEnhancement == .original && !optionsChanged {
             videoUpscaler = backend
             followsUpscalerRanking = false
             upscalerNote = nil
@@ -1499,8 +1498,8 @@ final class PlaybackController: ObservableObject {
                   changingSource: true, enhancement: enhancement,
                   upscaler: backend,
                   followsUpscalerRanking: follows,
-                  enhancementOutput4K: enhancement.targetHeight.map { $0 == 2160 } ?? enhancementOutput4K,
-                  pinnedSourceID: pinnedSourceID)
+                  enhancementOutput4K: enhancement.targetHeight.map { $0 == 2160 } ?? output4K ?? enhancementOutput4K,
+                  pinnedSourceID: pinnedSourceID, audioProcessing: audioProcessing, recognizeImageSubtitles: recognizeImageSubtitles)
     }
 
     private func sourceOptionID(_ index: Int) -> String { "\(sourceOptionsGeneration.uuidString)-\(index)" }
