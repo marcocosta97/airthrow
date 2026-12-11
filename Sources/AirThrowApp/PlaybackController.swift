@@ -1246,7 +1246,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private static func candidate(presenting source: ResolvedSource, in candidates: [MediaCandidate]) -> MediaCandidate? {
-        candidates.first { $0.source.url == source.url && $0.source.audio?.url == source.audio?.url }
+        candidates.first { $0.presents(source) }
     }
 
     private func requireDiscoveredSource() throws -> URL {
@@ -1490,9 +1490,7 @@ final class PlaybackController: ObservableObject {
         // again so expiring extracted URLs and explicit choices are revalidated.
         let directSource = selectedSource.flatMap { selected -> ResolvedSource? in
             guard selected.url == url, selected.audio == nil else { return nil }
-            return sourceCandidates.first(where: {
-                $0.source.url == selected.url && $0.source.headers == selected.headers && $0.source.audio == nil
-            })?.source
+            return Self.candidate(presenting: selected, in: sourceCandidates)?.source
         }
         startLoad(url, fallback: directSource, preservingQueue: queue != nil, titleOverride: title, sourceChoice: sourceChoice,
                   changingSource: true, enhancement: enhancement,

@@ -50,6 +50,11 @@ public struct MediaCandidate: Sendable {
             : id
     }
 
+    public func presents(_ selected: ResolvedSource) -> Bool {
+        source.url == selected.url && source.headers == selected.headers
+            && source.audio?.url == selected.audio?.url && source.hlsVariant == selected.hlsVariant
+    }
+
     /// Whether this candidate can be used under a policy. A stored reason is
     /// absolute; otherwise `.avoidVideo` refuses only video re-encoding. Audio
     /// conversion and remuxing stay available under both policies.

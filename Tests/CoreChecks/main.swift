@@ -310,6 +310,9 @@ let tests: [(String, () throws -> Void)] = [
         let manual = MediaCandidate(source: fixed, id: variants[0].id, height: 240, bitrate: 600)
         try check(try MediaSelector.select([manual, automatic]).hlsVariant == nil, "Automatic unexpectedly pinned a rendition")
         let selected = try MediaSelector.select([automatic, manual], sourceID: manual.id)
+        let enhanced = selected.withEnhancement(.upscale1080)
+        try check([automatic, manual].first { $0.presents(enhanced) }?.id == manual.id,
+                  "Enhancement restored the adaptive master instead of the selected variant")
         try check(selected.hlsVariant == variants[0] && selected.withLivePresentation().hlsVariant == variants[0]
                   && selected.withTransportRemux(isLive: true).hlsVariant == variants[0], "Explicit quality was lost during selection or fallback")
     }),
