@@ -286,12 +286,21 @@ struct SuperResolutionChecks {
                     .withEnhancement(.cleanup1080, upscaler: .lowLatency)
                 let prepared = try await MediaPreparer(environment: environment).prepare(source)
                 do {
-                    try check(!prepared.usesBoundedCache && prepared.videoHeight == 1080,
-                              "Non-seekable remote source did not use complete AI preparation")
+                    let rolling = name.hasSuffix("m3u8")
+                    try check(prepared.usesBoundedCache == rolling && prepared.videoHeight == 1080,
+                              "Only seekable HLS should use rolling AI preparation here")
                     let asset = AVURLAsset(url: prepared.url)
-                    try check(try await asset.load(.isPlayable), "Remote AI file not natively playable")
-                    try await fetch(prepared.url).write(to: directory.appendingPathComponent(
-                        name.hasSuffix("m3u8") ? "remote-hls-complete.mp4" : "paired-audio-complete.mp4"))
+                    try check(try await asset.load(.isPlayable), "Remote AI output not natively playable")
+                    if rolling {
+                        let playlist = String(decoding: try await fetch(prepared.url), as: UTF8.self)
+                        guard let segment = playlist.split(separator: "\n").first(where: { !$0.hasPrefix("#") }),
+                              let url = URL(string: String(segment), relativeTo: prepared.url) else {
+                            throw AppFailure(.playbackFailed, "Missing remote AI segment")
+                        }
+                        try await fetch(url).write(to: directory.appendingPathComponent("remote-hls-cached.ts"))
+                    } else {
+                        try await fetch(prepared.url).write(to: directory.appendingPathComponent("paired-audio-complete.mp4"))
+                    }
                 } catch { prepared.stop(); await prepared.waitForProducer(); throw error }
                 prepared.stop(); await prepared.waitForProducer()
             }
