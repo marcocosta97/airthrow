@@ -50,6 +50,12 @@ import Foundation
             return (data, response as! HTTPURLResponse)
         }
         // Coalesced overlapping readers and distant seeks share bounded range data.
+        try await HLSVideoEvidence.$discovery.withValue(.init()) {
+            let url = base.appendingPathComponent("master.m3u8")
+            _ = try await SourceResolver(environment: [:]).candidates(for: url)
+            let sample = await HLSVideoEvidence.inspectTransportVideo(at: url)
+            try check(sample?.delivery == .hls, "Discovery reuse lost the HLS classification")
+        }
         let relay = try await HTTPMediaRelay.start(source: base.appendingPathComponent("bytes.bin"), host: "127.0.0.1", readAheadBytes: 8 * 1024 * 1024)
         do {
             let url = relay.url!

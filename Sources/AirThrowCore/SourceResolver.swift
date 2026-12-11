@@ -320,6 +320,7 @@ enum HLSMaster {
             throw ResolutionFailure.tooMuchOutput
         }
         guard http.statusCode == 200 else { throw ResolutionFailure.failed }
+        HLSVideoEvidence.discovery?.record(data, url: url, base: http.url ?? url)
         return data
     }
 
@@ -442,10 +443,26 @@ enum HLSMaster {
 /// presentation or segment so routed AVPlayer items can retain positive video
 /// evidence even when AirPlay no longer exposes their local tracks.
 public enum HLSVideoEvidence {
+    /// One discovery pass owns only the next hop, never the manifest or a cross-load cache.
+    public final class Discovery: @unchecked Sendable {
+        private let lock = NSLock()
+        private var references: [URL: (url: URL, live: Bool?)] = [:]
+        public init() {}
+        fileprivate func record(_ data: Data, url: URL, base: URL) {
+            guard let next = HLSVideoEvidence.reference(in: data, at: base) else { return }
+            let live = HLSVideoEvidence.livePresentation(in: data)
+            lock.withLock { references[url] = (next.url, live) }
+        }
+        fileprivate func take(_ url: URL) -> (url: URL, live: Bool?)? {
+            lock.withLock { references.removeValue(forKey: url) }
+        }
+    }
+    @TaskLocal public static var discovery: Discovery?
     /// Supplemental inspection never exports manifest text, source addresses,
     /// metadata tags or helper errors. The helper receives only a local sample.
     public static func inspectTransportVideo(at url: URL) async -> StreamingVideoCharacteristics? {
-        let work = Task { await transportCharacteristics(at: url, depth: 0) }
+        let next = discovery?.take(url)
+        let work = Task { await transportCharacteristics(at: next?.url ?? url, depth: next == nil ? 0 : 1, isLive: next?.live) }
         let deadline = Task {
             try? await Task.sleep(for: .seconds(8))
             if !Task.isCancelled { work.cancel() }

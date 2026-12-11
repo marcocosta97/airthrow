@@ -1755,6 +1755,7 @@ final class PlaybackController: ObservableObject {
         loadTask = Task { [weak self] in
             defer { self?.drainingLoads.removeValue(forKey: id) }
             do {
+                let discovery = HLSVideoEvidence.Discovery()
                 var source: ResolvedSource
                 if let fallback {
                     source = fallback.withConversionPolicy(fallback.playbackPath == .remux ? fallback.conversionPolicy : policy)
@@ -1772,7 +1773,9 @@ final class PlaybackController: ObservableObject {
                     } else { resolvedURL = try await self.authenticatedURL(for: url, generation: id) }
                     try Task.checkCancellation()
                     guard self.generation == id else { return }
-                    let candidates = try await resolver(resolvedURL)
+                    let candidates = try await HLSVideoEvidence.$discovery.withValue(discovery) {
+                        try await resolver(resolvedURL)
+                    }
                     guard !Task.isCancelled, self.generation == id else { return }
                     self.sourceCandidates = candidates
                     self.resolving = false
@@ -1840,7 +1843,9 @@ final class PlaybackController: ObservableObject {
                     self.inspectFirstLiveInput = false
                     self.sampleInspectionStatus = .pending
                     self.refresh()
-                    let sample = await self.inspectStreamingVideo(self.variantMediaRelay?.url ?? source.url)
+                    let sample = await HLSVideoEvidence.$discovery.withValue(discovery) {
+                        await self.inspectStreamingVideo(self.variantMediaRelay?.url ?? source.url)
+                    }
                     guard !Task.isCancelled, self.generation == id else { return }
                     self.sampledVideo = sample
                     self.sampleInspectionStatus = sample == nil ? .unavailable : .complete
