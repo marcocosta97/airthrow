@@ -60,7 +60,7 @@ final class HTTPMediaTransfer: NSObject, URLSessionDataDelegate {
     private var task: URLSessionDataTask?
     private let credentials: HTTPLoginCredentials?
     private let origin: URL
-    private let target: URL?
+    private let request: URLRequest
     private var originKinds: Set<RelayAddress.Kind>?
     private var validation: Task<Void, Never>?
     private(set) var challenge: HTTPLoginChallenge?
@@ -72,18 +72,14 @@ final class HTTPMediaTransfer: NSObject, URLSessionDataDelegate {
     init(request: URLRequest, credentials: HTTPLoginCredentials?, origin: URL? = nil, originKinds: Set<RelayAddress.Kind>? = nil, pool: Pool? = nil) {
         self.pool = pool
         self.credentials = credentials
-        self.target = request.url; self.originKinds = originKinds
+        self.request = request; self.originKinds = originKinds
         self.origin = origin ?? request.url ?? URL(string: "https://invalid.invalid/")!
         super.init()
-        let session = pool?.take() ?? ChunkedBody.session(timeout: 15, resourceTimeout: 24 * 60 * 60)
-        self.session = session
-        task = session.dataTask(with: request)
-        task?.delegate = self
     }
 
     func start() {
         validation = Task { [weak self] in
-            guard let self, let target else { return }
+            guard let self, let target = request.url else { return }
             do {
                 let origins: Set<RelayAddress.Kind>
                 if let originKinds { origins = originKinds }
@@ -91,6 +87,10 @@ final class HTTPMediaTransfer: NSObject, URLSessionDataDelegate {
                 let destinations = try await RelayAddress.resolvedKinds(target)
                 try Task.checkCancellation()
                 guard RelayAddress.permits(destinations, from: origins) else { throw HTTPLoginFailure.invalidPlaylist }
+                let session = pool?.take() ?? ChunkedBody.session(timeout: 15, resourceTimeout: 24 * 60 * 60)
+                self.session = session
+                task = session.dataTask(with: request)
+                task?.delegate = self
                 task?.resume()
             } catch {
                 let callback = completed

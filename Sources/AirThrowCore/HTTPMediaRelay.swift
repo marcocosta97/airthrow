@@ -185,6 +185,10 @@ public final class HTTPMediaRelay {
     private var previewBudget: TimelinePreviewReadBudget?
     private var server: MediaHTTPServer?
     private var routes = RelayRoutes()
+    // Only completed on-demand media segments are reusable. Keys, live playlists,
+    // partial ranges and preview reads must go back through their own request.
+    private var vodSegments = Set<URL>()
+    private var recentSegments: [(url: URL, range: String?, response: HTTPURLResponse, body: Data)] = []
     private let connections = HTTPMediaTransfer.Pool()
     private var streams: [UUID: HTTPRelayStream] = [:]
     private var finishedDiagnostics = LivePipelineDiagnostics()
@@ -258,6 +262,7 @@ public final class HTTPMediaRelay {
         server?.stop(); server = nil
         for stream in Array(streams.values) { stream.cancel() }
         streams.removeAll(); routes = RelayRoutes()
+        recentSegments.removeAll(); vodSegments.removeAll()
         credentials = nil
     }
 
@@ -293,6 +298,21 @@ public final class HTTPMediaRelay {
                 finish()
             })
         streams[id] = stream
+        if method == "GET", headers["if-range"] == nil, vodSegments.contains(upstream) {
+            let range = headers["range"]
+            if let hit = recentSegments.last(where: { $0.url == upstream && $0.range == range }) {
+                stream.replay(hit.response, hit.body)
+                return stream
+            }
+            stream.storeSegment = { [weak self] response, body in
+                guard let self, self.vodSegments.contains(upstream) else { return }
+                self.recentSegments.removeAll { $0.url == upstream && $0.range == range }
+                self.recentSegments.append((upstream, range, response, body))
+                while self.recentSegments.count > 32 || self.recentSegments.reduce(0, { $0 + $1.body.count }) > 32 * 1024 * 1024 {
+                    self.recentSegments.removeFirst()
+                }
+            }
+        }
         stream.start()
         return stream
     }
@@ -331,6 +351,13 @@ public final class HTTPMediaRelay {
             guard !line.contains("{$") else { throw HTTPLoginFailure.invalidPlaylist }
         }
         routes.replacePlaylist(at: routePath, with: Set(references))
+        if readAheadBytes > 256 * 1024, previewBudget == nil, credentials == nil,
+           lines.contains("#EXT-X-ENDLIST"), lines.contains("#EXT-X-PLAYLIST-TYPE:VOD"),
+           !lines.contains(where: { $0.hasPrefix("#EXT-X-KEY:") || $0.hasPrefix("#EXT-X-BYTERANGE:") }) {
+            for target in references where ["ts", "m4s", "aac"].contains(target.pathExtension.lowercased()) {
+                if vodSegments.count < RelayRoutes.maximum { vodSegments.insert(target) }
+            }
+        }
         for line in lines {
             if line.isEmpty { output.append(""); continue }
             if !line.hasPrefix("#") {
@@ -380,6 +407,13 @@ final class HTTPRelayStream {
     private var response: HTTPURLResponse?
     private var playlist = false
     private var manifest = Data()
+    var storeSegment: ((HTTPURLResponse, Data) -> Void)?
+    private var segment = Data()
+    func replay(_ response: HTTPURLResponse, _ body: Data) {
+        guard received(response) else { return }
+        received(body)
+        completed(nil)
+    }
     private var pending: [Data] = []
     private var pendingBytes = 0
     private var sending = false
@@ -488,6 +522,16 @@ final class HTTPRelayStream {
         if !playlist, let encoding = response.value(forHTTPHeaderField: "Content-Encoding"), encoding.lowercased() != "identity" {
             reject("502 Bad Gateway"); return false
         }
+        if storeSegment != nil {
+            let size = response.expectedContentLength
+            let policy = response.value(forHTTPHeaderField: "Cache-Control")?.lowercased().filter { !$0.isWhitespace } ?? ""
+            let full = response.statusCode == 200 || (response.statusCode == 206 &&
+                response.value(forHTTPHeaderField: "Content-Range") == "bytes 0-\(size - 1)/\(size)")
+            if !full || playlist || size <= 0 || size > 4 * 1024 * 1024 || policy.contains("no-store")
+                || policy.contains("no-cache") || policy.contains("max-age=") || response.value(forHTTPHeaderField: "Expires") != nil {
+                storeSegment = nil
+            }
+        }
         if method == "HEAD", !playlist { enqueue(header(response)); ended = true; return false }
         if response.statusCode == 416 { enqueue(header(response)); ended = true; return false }
         return true
@@ -505,6 +549,10 @@ final class HTTPRelayStream {
             guard manifest.count + data.count <= 1_048_576 else { reject("502 Bad Gateway"); return }
             manifest.append(data)
         } else {
+            if storeSegment != nil {
+                if receivedBytes <= response.expectedContentLength { segment.append(data) }
+                else { storeSegment = nil }
+            }
             if !sentHeaders { enqueue(header(response)); sentHeaders = true }
             for offset in stride(from: 0, to: data.count, by: Self.sendChunkBytes) {
                 guard finish != nil else { return }
@@ -525,6 +573,9 @@ final class HTTPRelayStream {
             return
         }
         upstreamEnded = true
+        if !playlist, let response, segment.count == response.expectedContentLength {
+            storeSegment?(response, segment)
+        }
         if playlist, let response, let base = response.url {
             do {
                 let body = try rewrite(manifest, base)

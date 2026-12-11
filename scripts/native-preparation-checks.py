@@ -102,6 +102,10 @@ def main():
         if result.returncode: print(result.stderr, end='')
         if result.returncode: raise RuntimeError(f'Checks failed; see {folder}')
         if sum(r['name'] == 'master.m3u8' for r in observed) != 1: raise RuntimeError('Duplicate HLS discovery')
+        # Two independent preparations, plus one transport sample during discovery.
+        for i in range(9):
+            count = sum(r['name'] == f'timeline{i}.ts' for r in observed)
+            if count != (3 if i == 0 else 2): raise RuntimeError(f'Unexpected VOD segment reads for {i}: {count}')
         ranges = [(r['start'], r['end']) for r in observed if r['name'] == 'bytes.bin' and r['end'] > r['start']]
         if len(ranges) != len(set(ranges)) or len(ranges) > 8: raise RuntimeError('Range cache fetched duplicate blocks')
         peers = {r['peer'] for r in observed if r['name'] == 'bytes.bin' and r['end'] > r['start']}
