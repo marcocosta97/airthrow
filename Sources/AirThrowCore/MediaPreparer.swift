@@ -1495,6 +1495,8 @@ public struct MediaPreparer: Sendable {
         let maximumBytes = maximumBytes
         let processSeconds: Double = 600
         let rate = normalization.rate
+        let rawBytesPerSecond = Double(layout.inputWidth * layout.inputHeight * 2) * rate
+        let interval = CachedHLS.normalizationInterval(bytesPerSecond: rawBytesPerSecond, maximumBytes: maximumBytes)
         let noiseReduction = plan.enhancement.cleansUp ? noiseReduction : .ffmpeg
         let monitor: @Sendable () throws -> Void = { try workspace.checkSize(maximumBytes) }
         @Sendable func normalizedClip(start: Double, length: Double, directory: URL) async throws -> URL {
@@ -1512,7 +1514,7 @@ public struct MediaPreparer: Sendable {
                    "-color_primaries", "bt709", "-color_trc", "bt709", "-map_metadata", "-1", "-movflags", "+write_colr", raw.path]
             // A raw intermediate can be large. Fail before decoding if even its
             // working footprint cannot fit the configured preparation budget.
-            guard Double(layout.inputWidth * layout.inputHeight * 2) * rate * length < Double(maximumBytes) * 0.8 else {
+            guard rawBytesPerSecond * length < Double(maximumBytes) * 0.8 else {
                 throw PreparationFailure.storageLimit
             }
             _ = try await HelperProcess.run(executable: ffmpeg, arguments: arguments,
@@ -1557,7 +1559,8 @@ public struct MediaPreparer: Sendable {
         if cached {
             let textTracks = try await textSubtitleRenditions(source: source, subtitles: subtitles)
             let cache = try await CachedHLS(workspace: workspace, duration: duration, fragmented: plan.fragmentedHLS,
-                preferences: preferences, renditions: textTracks.renditions) { index, start, length, directory in
+                preferences: preferences, renditions: textTracks.renditions, interval: interval,
+                workingBytes: Int64(rawBytesPerSecond * min(duration, interval + 0.25))) { index, start, length, directory in
                 let video = try await videoChunk(start: start, length: length, directory: directory)
                 defer { try? FileManager.default.removeItem(at: video) }
                 let initialization = String(format: "init%06d.mp4", index)
@@ -1591,7 +1594,7 @@ public struct MediaPreparer: Sendable {
         while start < duration {
             try Task.checkCancellation()
             guard Date() < deadline else { throw PreparationFailure.limit }
-            let length = min(6, duration - start)
+            let length = min(interval, duration - start)
             let clip = try await videoChunk(start: start, length: length, directory: scratch)
             let name = String(format: "part%06d.mp4", entries.count)
             try FileManager.default.moveItem(at: clip, to: scratch.appendingPathComponent(name))

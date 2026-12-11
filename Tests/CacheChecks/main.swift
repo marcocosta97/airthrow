@@ -83,6 +83,12 @@ struct CacheChecks {
     }
 
     static func schedulingChecks() async throws {
+        for (rate, expected) in [(30.0, 2.0), (60.0, 1.0)] {
+            let interval = CachedHLS.normalizationInterval(bytesPerSecond: 1920 * 1080 * 2 * rate, maximumBytes: 1 << 30)
+            try check(interval == expected, "Raw normalization did not limit scratch space")
+        }
+        try check(CachedHLS.normalizationInterval(bytesPerSecond: 960 * 540 * 2 * 30, maximumBytes: 1 << 30) == 6,
+                  "Small normalization jobs were split unnecessarily")
         var measured = PreparationPacing()
         measured.record(mediaSeconds: 6, elapsedSeconds: 3, bytes: 8000)
         try check(measured.canBuildSurplus && measured.secondsPerMediaSecond == 0.5 && measured.speed == 2,

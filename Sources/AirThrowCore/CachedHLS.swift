@@ -56,6 +56,13 @@ final class CachedHLS {
     }
     private let renditions: [Rendition]
     private let maximumBytes: Int64
+    private let workingBytes: Int64
+
+    nonisolated static func normalizationInterval(bytesPerSecond: Double, maximumBytes: Int64) -> Double {
+        // Keep raw 4:2:2 scratch near 256 MiB and leave space for playable output.
+        let budget = min(Double(maximumBytes) / 2, 256 * 1024 * 1024)
+        return [6.0, 3, 2].first { $0 * bytesPerSecond <= budget } ?? 1
+    }
     private let windowSeconds: Double
     private let generate: @Sendable (Int, Double, Double, URL) async throws -> (height: Int?, frameRate: Double?)
     private var jobs: [Int: Task<Void, Error>] = [:]
@@ -76,7 +83,7 @@ final class CachedHLS {
         // Fragment inspection can temporarily need a second copy. Keep enough
         // space for a chunk like the largest one observed, including its files.
         let observed = min(maximumBytes / 2, pacing.largestChunkBytes) * 2
-        return min(maximumBytes / 2, max(24 * 1024 * 1024, observed))
+        return min(maximumBytes, workingBytes + min(maximumBytes / 2, max(24 * 1024 * 1024, observed)))
     }
     private var stopped = false
     private var productionCancelled = false
@@ -95,19 +102,21 @@ final class CachedHLS {
 
     init(workspace: PreparationWorkspace, duration: Double, fragmented: Bool,
          preferences: PreparationPreferences, starts: [Double]? = nil, renditions: [Rendition] = [], continuous: Bool = false, externalAudio: Bool = false,
+         interval: Double = 6, workingBytes: Int64 = 0,
          generate: @escaping @Sendable (Int, Double, Double, URL) async throws -> (height: Int?, frameRate: Double?)) throws {
         self.workspace = workspace; self.duration = duration; self.fragmented = fragmented
         self.renditions = renditions
+        self.workingBytes = workingBytes
         if let starts {
             guard starts.first == 0, starts.count <= 100_000,
                   starts.allSatisfy({ $0.isFinite && $0 >= 0 && $0 < duration }),
                   zip(starts, starts.dropFirst()).allSatisfy({ $0 < $1 }) else { throw PreparationFailure.unsupported }
             self.starts = starts
         } else {
-            var count = Int(ceil(duration / Self.chunkSeconds))
+            var count = Int(ceil(duration / interval))
             // Avoid a final chunk containing only the container's fractional audio tail.
-            if count > 1 && duration - Double(count - 1) * Self.chunkSeconds < 0.25 { count -= 1 }
-            self.starts = (0..<count).map { Double($0) * Self.chunkSeconds }
+            if count > 1 && duration - Double(count - 1) * interval < 0.25 { count -= 1 }
+            self.starts = (0..<count).map { Double($0) * interval }
         }
         maximumBytes = preferences.maximumBytes; windowSeconds = preferences.windowSeconds
         self.generate = generate
