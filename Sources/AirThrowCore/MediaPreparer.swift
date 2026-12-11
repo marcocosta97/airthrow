@@ -704,12 +704,13 @@ final class PreparationUpstream {
     fileprivate var previewSource: TimelinePreviewSource?
 
     func localized(_ source: ResolvedSource) async throws -> ResolvedSource {
-        let url = try await loopback(source.url, headers: source.headers, finite: !source.isLive)
+        async let videoURL = loopback(source.url, headers: source.headers, finite: !source.isLive)
         var audio = source.audio
         if let track = source.audio {
             let audioURL = try await loopback(track.url, headers: track.headers, finite: !source.isLive)
             if audioURL != track.url { audio = MediaTrack(url: audioURL) }
         }
+        let url = try await videoURL
         guard url != source.url || audio?.url != source.audio?.url else { return source }
         let headers = url == source.url ? source.headers : [:]
         return source.withHelperInputs(url: url, headers: headers, audio: audio)
@@ -837,17 +838,24 @@ public struct MediaPreparer: Sendable {
                 $0.maximumBytes = preferences.maximumBytes
             }
             PreparationTrace.mark(.sourceProbe)
-            let videoInput = try await probe(source.url, headers: source.headers, executable: ffprobe,
-                                             hls: allowHLSInput, inspectStart: allowHLSInput && source.enhancement != .original)
+            let videoInput: Probe
+            let audioInput: Probe
+            let inspectStart = allowHLSInput && source.enhancement != .original
+            let videoURL = source.url, videoHeaders = source.headers
+            async let videoProbe = probe(videoURL, headers: videoHeaders, executable: ffprobe,
+                                         hls: allowHLSInput, inspectStart: inspectStart)
+            if let audio = source.audio {
+                async let audioProbe = probe(audio.url, headers: audio.headers, executable: ffprobe, hls: allowHLSInput)
+                videoInput = try await videoProbe
+                PreparationTrace.mark(.audioProbe)
+                audioInput = try await audioProbe
+            } else {
+                videoInput = try await videoProbe
+                audioInput = videoInput
+            }
             if source.audioProcessing.isActive, videoInput.format.format_name == "hls" {
                 throw AppFailure(.unsupportedOperation, "Audio adjustments require file-based video. HLS streams are not supported.")
             }
-            let audioInput: Probe
-            if let audio = source.audio {
-                PreparationTrace.mark(.audioProbe)
-                audioInput = try await probe(audio.url, headers: audio.headers, executable: ffprobe,
-                                              hls: allowHLSInput)
-            } else { audioInput = videoInput }
             // Complete-file delivery retains native MP4 subtitle tracks. The
             // on-demand path publishes indexed Matroska text as WebVTT renditions.
             let subtitleInputs: [(input: Int, stream: Stream)] =
@@ -969,12 +977,15 @@ public struct MediaPreparer: Sendable {
             // Finite HLS can seek by media time through the demuxer. Keep ordinary
             // FFmpeg HLS encodes sequential and reserve rolling HLS cuts for Apple processing.
             if bounded {
-                bounded = videoInput.format.format_name == "hls" ? usesAppleProcessing
-                    : try await Self.supportsRandomAccess(source.url, headers: source.headers)
-            }
-            if bounded, let audio = source.audio {
-                bounded = audioInput.format.format_name == "hls" ? usesAppleProcessing
-                    : try await Self.supportsRandomAccess(audio.url, headers: audio.headers)
+                @Sendable func seekable(_ url: URL, _ headers: [String: String], _ hls: Bool) async throws -> Bool {
+                    if hls { return usesAppleProcessing }
+                    return try await Self.supportsRandomAccess(url, headers: headers)
+                }
+                async let videoSeekable = seekable(videoURL, videoHeaders, videoInput.format.format_name == "hls")
+                if let audio = source.audio {
+                    let audioSeekable = try await seekable(audio.url, audio.headers, audioInput.format.format_name == "hls")
+                    bounded = try await videoSeekable && audioSeekable
+                } else { bounded = try await videoSeekable }
             }
             var remuxTimeline: RemuxTimeline?
             var remuxIndexFailure: RemuxIndexFailure?
