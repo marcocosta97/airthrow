@@ -116,6 +116,7 @@ import Foundation
             ("ai", .upscale1080, .lowLatency, false, false),
             ("ai", .upscale1080, .lowLatency, true, true),
             ("timeline", .upscale1080, .lowLatency, true, false),
+            ("timeline", .upscale1080, .lowLatency, true, true),
             ("remux", .original, .automatic, true, false),
             ("audio", .original, .automatic, true, false),
             ("convert", .original, .automatic, true, false)
@@ -131,6 +132,11 @@ import Foundation
                 try check(prepared.usesBoundedCache == cached, "Native output cache policy")
                 let label = "\(name)-\(remote ? "remote" : "local")-\(cached ? "cached" : "complete")"
                 if cached {
+                    if name == "timeline" {
+                        try check(prepared.nativeProcessingDiagnostics?.frames == 180, "HLS waited for the entire movie")
+                        try await prepared.prepareSeek(at: 12)
+                        try check(prepared.readyRanges?.count == 2, "Distant HLS seek prepared intervening media")
+                    }
                     let (manifest, _) = try await get(prepared.url)
                     let names = String(decoding: manifest, as: UTF8.self).split(separator: "\n").filter { !$0.hasPrefix("#") }
                     for (index, name) in names.enumerated() {

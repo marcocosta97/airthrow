@@ -966,10 +966,16 @@ public struct MediaPreparer: Sendable {
             // sequential delivery for HLS inputs or servers without byte ranges.
             var bounded = mode == .progressiveHLS && !source.isLive && !preferences.retainAll
                 && plan.videoAction == .convert
-                && videoInput.format.format_name != "hls"
-                && audioInput.format.format_name != "hls"
-            if bounded { bounded = try await Self.supportsRandomAccess(source.url, headers: source.headers) }
-            if bounded, let audio = source.audio { bounded = try await Self.supportsRandomAccess(audio.url, headers: audio.headers) }
+            // Finite HLS can seek by media time through the demuxer. Keep ordinary
+            // FFmpeg HLS encodes sequential and reserve rolling HLS cuts for Apple processing.
+            if bounded {
+                bounded = videoInput.format.format_name == "hls" ? usesAppleProcessing
+                    : try await Self.supportsRandomAccess(source.url, headers: source.headers)
+            }
+            if bounded, let audio = source.audio {
+                bounded = audioInput.format.format_name == "hls" ? usesAppleProcessing
+                    : try await Self.supportsRandomAccess(audio.url, headers: audio.headers)
+            }
             var remuxTimeline: RemuxTimeline?
             var remuxIndexFailure: RemuxIndexFailure?
             if mode == .progressiveHLS, !source.isLive, !preferences.retainAll, useRemuxCache,

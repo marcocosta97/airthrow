@@ -109,7 +109,8 @@ def main():
             audio = next(s for s in metadata['streams'] if s['codec_type'] == 'audio')
             index = int(file.stem.rsplit('-', 1)[1]) if file.suffix == '.ts' else None
             count = int(video['nb_read_frames'])
-            expected = 540 if file.name.startswith('timeline-') else 180 if index == 0 else 15 if index == 1 else 195
+            expected = 180 if index == 0 else 15 if index == 1 else 195
+            if file.name.startswith('timeline-'): expected = 540 if index is None else 180
             if count != expected: raise RuntimeError(f'Frame loss/duplication {file.name}: {count} vs {expected}')
             if file.name.startswith(('cleanup-', 'ai-')):
                 if (video['width'], video['height']) != (1920, 1080) or audio['codec_name'] != 'aac': raise RuntimeError(f'Unexpected output {file.name}')
@@ -141,10 +142,12 @@ def main():
             if label == 'cleanup':
                 original = thumbnails(folder / 'timeline.m3u8')
                 converted = thumbnails(folder / 'timeline-remote-complete.mp4')
-                assert len(original) == len(converted) == 540
+                rolling = [frame for i in range(3) for frame in thumbnails(folder / f'timeline-remote-cached-{i}.ts')]
+                assert len(original) == len(converted) == len(rolling) == 540
                 for i in [179, 180, 181, 359, 360, 361, 538]:
-                    errors = [sum(abs(x-y) for x,y in zip(converted[i], original[j])) for j in range(i-1, i+2)]
-                    if errors[1] >= min(errors[0], errors[2]): raise RuntimeError(f'HLS picture shifted at {i}')
+                    for pictures in (converted, rolling):
+                        errors = [sum(abs(x-y) for x,y in zip(pictures[i], original[j])) for j in range(i-1, i+2)]
+                        if errors[1] >= min(errors[0], errors[2]): raise RuntimeError(f'HLS picture shifted at {i}')
                 print('PASS HLS AI multi-cut picture alignment')
             source = thumbnails(folder / (label + '.mp4'))
             output = thumbnails(folder / (label + '-local-complete.mp4'))
