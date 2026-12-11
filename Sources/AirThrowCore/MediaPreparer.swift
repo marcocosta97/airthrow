@@ -185,6 +185,7 @@ public final class PreparedMedia {
     }
 
     fileprivate func retain(_ input: NativeInputPrefetch, metrics: NativeVideoMetrics) {
+        input.outputCache = cache
         nativeInput = input; nativeMetrics = metrics
     }
 
@@ -402,7 +403,10 @@ public final class PreparedMedia {
             self.onReadyRangesChanged?()
         }
     }
-    public func updatePlaybackPosition(_ seconds: Double, playing: Bool = false) { cache?.updatePosition(seconds, playing: playing) }
+    public func updatePlaybackPosition(_ seconds: Double, playing: Bool = false) {
+        if !playing { nativeInput?.pause() }
+        cache?.updatePosition(seconds, playing: playing)
+    }
     fileprivate func installCache(_ cache: CachedHLS) {
         self.cache = cache
         cache.onActivity = { [weak self] active in self?.isProducing = active }
@@ -422,7 +426,7 @@ public final class PreparedMedia {
     }
     /// Halt conversion during a player-item handoff while keeping its delivery
     /// server alive until AVPlayer has received the replacement item.
-    public func cancelProduction() { producer?.cancel(); cache?.cancelProduction() }
+    public func cancelProduction() { producer?.cancel(); cache?.cancelProduction(); nativeInput?.stop() }
     public func stop() {
         stopped = true
         previewTask?.cancel(); previewSource = nil
@@ -1361,7 +1365,7 @@ public struct MediaPreparer: Sendable {
         }
         let encoder = try await NativeGPUVideoEncoder(layout: layout, noiseReduction: noise)
         let context = Double(encoder.lookAhead) / plan.video.frameRate!
-        let inputs = NativeInputPrefetch(duration: duration) { _, start, length in
+        let compressed = NativeInputPrefetch(duration: duration, cached: cached) { _, start, length in
             let directory = workspace.directory.appendingPathComponent("input-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appendingPathComponent("compressed.mp4")
@@ -1389,18 +1393,21 @@ public struct MediaPreparer: Sendable {
             success = true
             return NativeInputClip(file)
         }
+        let inputs = NativeInputPrefetch(duration: duration, cached: cached, upstream: compressed) { index, start, length in
+            let input = try await compressed.take(index: index)
+            metrics.beginProcessing()
+            defer { metrics.endProcessing() }
+            let result = try await encoder.export(input: input.url, output: input.video,
+                start: start, length: length, rate: plan.video.frameRate!, reorder: plan.video.has_b_frames ?? 0,
+                monitor: monitor)
+            metrics.processed(result)
+            return input
+        }
         do {
-            @Sendable func piece(index: Int, start: Double, length: Double, directory: URL, hls: Bool) async throws {
+            @Sendable func piece(index: Int, length: Double, directory: URL, hls: Bool) async throws {
                 let input = try await inputs.take(index: index)
-                let video = directory.appendingPathComponent("gpu-video.mp4")
-                defer { try? FileManager.default.removeItem(at: video) }
-                metrics.beginProcessing()
-                defer { metrics.endProcessing() }
-                let result = try await encoder.export(input: input.url, output: video,
-                    start: start, length: length, rate: plan.video.frameRate!, reorder: plan.video.has_b_frames ?? 0,
-                    monitor: monitor)
-                metrics.processed(result)
-                var args = ["-v", "error", "-nostdin", "-n", "-i", video.path]
+                defer { withExtendedLifetime(input) {} }
+                var args = ["-v", "error", "-nostdin", "-n", "-i", input.video.path]
                 if hls { args += ["-i", input.url.path, "-map", "0:v:0", "-map", "1:a:0"] }
                 else { args += ["-map", "0:v:0", "-an"] }
                 args += ["-c", "copy", "-t", MediaClock.seconds(length), "-map_metadata", "-1"]
@@ -1417,7 +1424,7 @@ public struct MediaPreparer: Sendable {
             if cached {
                 let textTracks = try await textSubtitleRenditions(source: source, subtitles: subtitles)
                 let cache = try await CachedHLS(workspace: workspace, duration: duration, fragmented: plan.fragmentedHLS, preferences: preferences, renditions: textTracks.renditions) { index, start, length, directory in
-                    try await piece(index: index, start: start, length: length, directory: directory, hls: true)
+                    try await piece(index: index, length: length, directory: directory, hls: true)
                     let initialization = String(format: "init%06d.mp4", index)
                     PreparationTrace.mark(.chunkManifest)
                     let manifest = try HLSPlaylist(directory: directory, name: "part.m3u8", initialization: initialization)
@@ -1443,7 +1450,7 @@ public struct MediaPreparer: Sendable {
             var start = 0.0
             while start < duration {
                 try Task.checkCancellation(); let length = min(6, duration - start)
-                try await piece(index: parts.count, start: start, length: length, directory: scratch, hls: false)
+                try await piece(index: parts.count, length: length, directory: scratch, hls: false)
                 let name = String(format: "part%06d.mp4", parts.count)
                 try FileManager.default.moveItem(at: scratch.appendingPathComponent("part.mp4"), to: scratch.appendingPathComponent(name))
                 parts.append("file '\(name)'"); start += length

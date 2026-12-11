@@ -42,11 +42,12 @@ final class NativeVideoMetrics: @unchecked Sendable {
     }
 }
 
-/// Only two compressed clips can be retained: the clip in use and one ahead.
+/// Each stage retains the clip in use and at most one pending clip.
 /// The task owns the workspace lease through its fetch closure. Cancellation
 /// never deletes a directory while a helper is still using it.
 final class NativeInputClip: @unchecked Sendable {
     let url: URL
+    var video: URL { url.deletingLastPathComponent().appendingPathComponent("gpu-video.mp4") }
     init(_ url: URL) { self.url = url }
     deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
@@ -55,21 +56,51 @@ final class NativeInputPrefetch: @unchecked Sendable {
     private let lock = NSLock()
     private let duration: Double
     private let fetch: Fetch
+    private let upstream: NativeInputPrefetch?
+    private let cached: Bool
+    @MainActor weak var outputCache: CachedHLS?
+    private var speculative = false
     private var pending: (index: Int, id: UUID, task: Task<NativeInputClip, Error>)?
     private var draining: [UUID: Task<NativeInputClip, Error>] = [:]
     private var stopped = false
-    init(duration: Double, fetch: @escaping Fetch) { self.duration = duration; self.fetch = fetch }
-    private func job(_ index: Int) throws -> (UUID, Task<NativeInputClip, Error>) {
+    init(duration: Double, cached: Bool, upstream: NativeInputPrefetch? = nil, fetch: @escaping Fetch) {
+        self.duration = duration; self.cached = cached; self.upstream = upstream; self.fetch = fetch
+    }
+    private func job(_ index: Int, ahead: Bool = false) throws -> (UUID, Task<NativeInputClip, Error>) {
         try lock.withLock {
             guard !stopped else { throw CancellationError() }
+            speculative = ahead
             if let pending, pending.index == index { return (pending.id, pending.task) }
             if let old = pending { old.task.cancel(); retire(old.task) }
-            let fetch = fetch, duration = duration, id = UUID()
-            let task = Task { try await fetch(index, Double(index) * 6, min(6, duration - Double(index) * 6)) }
+            let fetch = fetch, id = UUID()
+            let start = Double(index) * 6
+            let remaining = duration - start
+            let length = cached && remaining < 6.25 ? remaining : min(6, remaining)
+            let previous = Array(draining.values)
+            let task = Task {
+                for job in previous { _ = try? await job.value }
+                try Task.checkCancellation()
+                return try await fetch(index, start, length)
+            }
             pending = (index, id, task)
             return (id, task)
         }
     }
+
+    @MainActor private func schedule(after index: Int) throws {
+        let next = index + 1
+        guard Double(next) * 6 < duration, !cached || duration - Double(next) * 6 >= 0.25 else { return }
+        if upstream != nil, cached, outputCache?.canOverlap(next) != true { return }
+        _ = try job(next, ahead: true)
+    }
+
+    func pause() {
+        lock.withLock {
+            if speculative, let pending { pending.task.cancel(); retire(pending.task); self.pending = nil }
+        }
+        upstream?.pause()
+    }
+
     // Called under lock. Drop each canceled result as soon as its helper exits,
     // rather than retaining old compressed clips until playback ends.
     private func retire(_ task: Task<NativeInputClip, Error>) {
@@ -90,10 +121,11 @@ final class NativeInputPrefetch: @unchecked Sendable {
             }
         }
         try Task.checkCancellation()
-        if Double(index + 1) * 6 < duration { _ = try job(index + 1) }
+        try await schedule(after: index)
         return clip
     }
     func stop() {
+        upstream?.stop()
         lock.withLock {
             stopped = true
             if let pending { pending.task.cancel(); retire(pending.task); self.pending = nil }
@@ -103,6 +135,7 @@ final class NativeInputPrefetch: @unchecked Sendable {
     func wait() async {
         let jobs = lock.withLock { let jobs = Array(draining.values); draining.removeAll(); return jobs }
         for task in jobs { _ = try? await task.value }
+        await upstream?.wait()
     }
     deinit { pending?.task.cancel(); draining.values.forEach { $0.cancel() } }
 }

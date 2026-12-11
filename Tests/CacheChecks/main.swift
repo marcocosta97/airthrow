@@ -232,7 +232,9 @@ struct CacheChecks {
         try await Task.sleep(for: .milliseconds(150))
         try check(producer.started.count == pausedAttempts && producer.active == 0,
                   "Paused cache continued speculative production")
+        try check(!cache.canOverlap(51), "A paused cache scheduled another GPU clip")
         cache.updatePosition(300, playing: true)
+        try check(cache.canOverlap(51) && !cache.canOverlap(99), "GPU work ignored the active playback horizon")
         try await waitUntil("Resume did not refill at the new position", { producer.started.contains(50) })
         cache.updatePosition(300)
         await cache.waitForJobs()
@@ -258,6 +260,7 @@ struct CacheChecks {
         try await Task.sleep(for: .milliseconds(250))
         try check(limitedProducer.started.count == limitedAttempts && limitedAttempts < 8,
                   "Space pressure caused continuous eviction and re-encoding of the look-ahead")
+        try check(!limited.canOverlap(5), "GPU overlap ignored the working reserve")
         try check(limitedProducer.active == 0, "Budget-limited speculation did not stop")
         let next = limitedWorkspace.directory.appendingPathComponent("chunk1/segment000001.ts")
         let demandedResource = try await limited.resource("segment000010.ts")

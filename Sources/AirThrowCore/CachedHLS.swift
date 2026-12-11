@@ -429,6 +429,15 @@ final class CachedHLS {
         schedulePrefetch()
     }
 
+    // Encode just the next clip while the current one is muxed and validated.
+    func canOverlap(_ next: Int) -> Bool {
+        playing && !stopped && !productionCancelled && seekReservations.isEmpty
+            && next < count && retained[next] == nil && next >= chunkIndex(at: position)
+            && next <= chunkIndex(at: position + pacing.horizon(baseline: aheadSeconds))
+            && generationQueue.dropFirst().allSatisfy { $0 == next }
+            && (try? workspace.checkSize(maximumBytes - productionReserve)) != nil
+    }
+
     private func schedulePrefetch() {
         guard playing, !stopped, !productionCancelled, jobs.isEmpty, prefetch == nil else { return }
         let first = chunkIndex(at: position)
