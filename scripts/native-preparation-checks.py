@@ -122,6 +122,14 @@ def main():
             expected = 180 if index == 0 else 15 if index == 1 else 195
             if file.name.startswith('timeline-'): expected = 540 if index is None else 180
             if count != expected: raise RuntimeError(f'Frame loss/duplication {file.name}: {count} vs {expected}')
+            if index is not None:
+                # MPEG-TS stream duration can omit the last group of AAC packets.
+                packets = json.loads(run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_packets',
+                    '-show_entries', 'packet=pts_time,duration_time', '-of', 'json', file]).stdout)['packets']
+                first = float(packets[0]['pts_time'])
+                last = float(packets[-1]['pts_time']) + float(packets[-1]['duration_time'])
+                if abs(first - float(video['start_time'])) > .05 or abs(last - first - float(video['duration'])) > .08:
+                    raise RuntimeError(f'Audio preroll or truncation in {file.name}')
             if file.name.startswith(('cleanup-', 'ai-')):
                 if (video['width'], video['height']) != (1920, 1080) or audio['codec_name'] != 'aac': raise RuntimeError(f'Unexpected output {file.name}')
                 if any(video.get(k) != 'bt709' for k in ('color_space', 'color_transfer', 'color_primaries')): raise RuntimeError(f'Unexpected colors {file.name}')

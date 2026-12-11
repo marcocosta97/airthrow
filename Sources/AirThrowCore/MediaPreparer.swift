@@ -1408,7 +1408,8 @@ public struct MediaPreparer: Sendable {
                 let input = try await inputs.take(index: index)
                 defer { withExtendedLifetime(input) {} }
                 var args = ["-v", "error", "-nostdin", "-n", "-i", input.video.path]
-                if hls { args += ["-i", input.url.path, "-map", "0:v:0", "-map", "1:a:0"] }
+                // Stream copy can expose negative AAC preroll from the compressed MP4 edit list.
+                if hls { args += ["-i", input.url.path, "-map", "0:v:0", "-map", "1:a:0", "-ss", "0"] }
                 else { args += ["-map", "0:v:0", "-an"] }
                 args += ["-c", "copy", "-t", MediaClock.seconds(length), "-map_metadata", "-1"]
                 if plan.fragmentedHLS { args += ["-tag:v", "hvc1"] }
