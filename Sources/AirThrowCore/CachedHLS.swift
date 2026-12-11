@@ -6,6 +6,13 @@ import Foundation
 struct PreparationPacing {
     private(set) var secondsPerMediaSecond: Double?
     private(set) var largestChunkBytes: Int64 = 0
+    private var deviation = 0.0
+
+    func horizon(baseline: Double) -> Double {
+        guard canBuildSurplus else { return baseline }
+        // Bank a modest surplus for steady links and more when fetch or GPU times fluctuate.
+        return baseline + min(baseline, 45) * min(2, 0.5 + 4 * deviation)
+    }
     var canBuildSurplus: Bool { (secondsPerMediaSecond ?? 1) < 1 }
     var speed: Double? {
         guard let cost = secondsPerMediaSecond, cost > 0 else { return nil }
@@ -16,6 +23,9 @@ struct PreparationPacing {
     mutating func record(mediaSeconds: Double, elapsedSeconds: Double, bytes: Int64) {
         guard mediaSeconds > 0, elapsedSeconds.isFinite, elapsedSeconds >= 0 else { return }
         let sample = elapsedSeconds / mediaSeconds
+        if let prior = secondsPerMediaSecond {
+            deviation = 0.75 * deviation + 0.25 * abs(sample - prior)
+        }
         secondsPerMediaSecond = secondsPerMediaSecond.map { $0 * 0.75 + sample * 0.25 } ?? sample
         largestChunkBytes = max(largestChunkBytes, bytes)
     }
@@ -400,9 +410,7 @@ final class CachedHLS {
     private func schedulePrefetch() {
         guard playing, !stopped, !productionCancelled, jobs.isEmpty, prefetch == nil else { return }
         let first = chunkIndex(at: position)
-        // The configured time window is the baseline. A producer that can
-        // outrun playback may bank surplus all the way to the byte budget.
-        let last = pacing.canBuildSurplus ? count - 1 : chunkIndex(at: position + aheadSeconds)
+        let last = chunkIndex(at: position + pacing.horizon(baseline: aheadSeconds))
         guard let next = (first...last).first(where: { retained[$0] == nil }) else { return }
         if let retry = retryAfter[next], ContinuousClock.now < retry { return }
         // Speculation must not evict the buffer it just built to make room for

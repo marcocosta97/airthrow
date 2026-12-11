@@ -87,7 +87,12 @@ struct CacheChecks {
         measured.record(mediaSeconds: 6, elapsedSeconds: 3, bytes: 8000)
         try check(measured.canBuildSurplus && measured.secondsPerMediaSecond == 0.5 && measured.speed == 2,
                   "Faster-than-playback production could not build surplus")
+        let steady = measured.horizon(baseline: 45)
+        measured.record(mediaSeconds: 6, elapsedSeconds: 7, bytes: 8000)
+        try check(steady > 60 && steady <= 90 && measured.horizon(baseline: 45) > steady,
+                  "Look-ahead did not bound steady work or adapt to jitter")
         for _ in 0..<8 { measured.record(mediaSeconds: 6, elapsedSeconds: 9, bytes: 16000) }
+        try check(measured.horizon(baseline: 45) == 45, "Slow production continued speculative surplus")
         try check(!measured.canBuildSurplus && measured.largestChunkBytes == 16000,
                   "Pacing did not adapt to sustained slower production or larger chunks")
         for _ in 0..<8 { measured.record(mediaSeconds: 6, elapsedSeconds: 1, bytes: 4000) }
