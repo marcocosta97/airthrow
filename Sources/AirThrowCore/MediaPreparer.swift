@@ -185,8 +185,12 @@ public final class PreparedMedia {
     }
 
     fileprivate func retain(_ input: NativeInputPrefetch, metrics: NativeVideoMetrics) {
-        input.outputCache = cache
-        nativeInput = input; nativeMetrics = metrics
+        nativeMetrics = metrics
+        // A completed file has no more cuts. Release the encoder and pixel pools.
+        if let cache {
+            input.outputCache = cache
+            nativeInput = input
+        }
     }
 
     fileprivate func produce(executable: String, arguments: [String], workspace: PreparationWorkspace,
@@ -274,7 +278,10 @@ public final class PreparedMedia {
         return result
     }
     public var usesBoundedCache: Bool { cache != nil }
-    public func prepareSeek(at seconds: Double) async throws { try await cache?.prepareSeek(at: seconds) }
+    public func prepareSeek(at seconds: Double) async throws {
+        nativeInput?.pause()
+        try await cache?.prepareSeek(at: seconds)
+    }
     /// Decode independently; a preview never asks the playback cache to prepare a seek.
     public func timelinePreview(at seconds: Double) async -> Data? {
         guard !stopped, !Task.isCancelled else { return nil }
@@ -975,7 +982,7 @@ public struct MediaPreparer: Sendable {
             }
             // Independently restartable chunks need precise video cut points.
             // Preserve stream-copy policy for remux/audio-only jobs, and retain
-            // sequential delivery for HLS inputs or servers without byte ranges.
+            // sequential delivery for ordinary HLS conversion and files without ranges.
             var bounded = mode == .progressiveHLS && !source.isLive && !preferences.retainAll
                 && plan.videoAction == .convert
             // Finite HLS can seek by media time through the demuxer. Keep ordinary

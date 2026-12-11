@@ -46,7 +46,7 @@ def main():
     run(['ffmpeg', '-v', 'error', '-y', '-i', folder / 'ai.mp4', '-an', '-t', '6',
          '-c:v', 'rawvideo', '-pix_fmt', 'uyvy422', '-color_range', 'tv', '-colorspace', 'bt709',
          '-color_trc', 'bt709', '-color_primaries', 'bt709', folder / 'heartbeat.mov'])
-    for name in ['heartbeat-native.mp4', 'heartbeat-normalized.mp4']:
+    for name in ['heartbeat-native.mp4', 'heartbeat-normalized.mp4', 'heartbeat-temporal.mp4']:
         (folder / name).unlink(missing_ok=True)
     run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=30',
          '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '18',
