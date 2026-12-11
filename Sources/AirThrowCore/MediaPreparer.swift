@@ -1359,6 +1359,8 @@ public struct MediaPreparer: Sendable {
             try workspace.checkSize(maximumBytes)
             if let deadline, ContinuousClock.now >= deadline { throw PreparationFailure.stalled }
         }
+        let encoder = try await NativeGPUVideoEncoder(layout: layout, noiseReduction: noise)
+        let context = Double(encoder.lookAhead) / plan.video.frameRate!
         let inputs = NativeInputPrefetch(duration: duration) { _, start, length in
             let directory = workspace.directory.appendingPathComponent("input-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1377,7 +1379,7 @@ public struct MediaPreparer: Sendable {
                 args += ["-map", "\(plan.audioInput):\(plan.audio.index)"] + Self.audioArguments(stream: plan.audio, action: plan.audioAction)
                 if plan.audioAction == .convert { args += ["-af", "asetpts=PTS-STARTPTS,apad"] }
             } else { args += ["-an"] }
-            args += ["-t", MediaClock.seconds(length), "-avoid_negative_ts", "disabled", "-map_metadata", "0", "-movflags", "+faststart", file.path]
+            args += ["-t", MediaClock.seconds(length + context), "-avoid_negative_ts", "disabled", "-map_metadata", "0", "-movflags", "+faststart", file.path]
             _ = try await HelperProcess.run(executable: ffmpeg, arguments: args, timeout: .seconds(120), outputLimit: 4096,
                                              retryableTransfer: cached, monitor: monitor)
             try Task.checkCancellation(); try monitor()
@@ -1394,9 +1396,9 @@ public struct MediaPreparer: Sendable {
                 defer { try? FileManager.default.removeItem(at: video) }
                 metrics.beginProcessing()
                 defer { metrics.endProcessing() }
-                let result = try await NativeGPUVideoEncoder.export(input: input.url, output: video, layout: layout,
+                let result = try await encoder.export(input: input.url, output: video,
                     start: start, length: length, rate: plan.video.frameRate!, reorder: plan.video.has_b_frames ?? 0,
-                    noiseReduction: noise, monitor: monitor)
+                    monitor: monitor)
                 metrics.processed(result)
                 var args = ["-v", "error", "-nostdin", "-n", "-i", video.path]
                 if hls { args += ["-i", input.url.path, "-map", "0:v:0", "-map", "1:a:0"] }

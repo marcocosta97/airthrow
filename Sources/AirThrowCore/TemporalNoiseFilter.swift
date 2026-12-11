@@ -69,7 +69,7 @@ final class PreparedVideoProcessor {
     let cleaner: TemporalNoiseFilter?
     private let scalerSourcePool: CVPixelBufferPool?
     private var transfer: VTPixelTransferSession?
-    private let renderer: MetalVideoRenderer
+    let renderer: MetalVideoRenderer
     private let gpuCleanupPool: CVPixelBufferPool?
     private let gpuCleanup: Bool
     private(set) var metalPasses = 0

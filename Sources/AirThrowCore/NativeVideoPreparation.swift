@@ -212,11 +212,33 @@ struct MetalVideoRenderer {
 
 @available(macOS 26, *)
 @NativeVideoExecutor
-enum NativeGPUVideoEncoder {
-    static func export(input: URL, output: URL, layout: SuperResolutionLayout,
-                       start: Double, length: Double, rate: Double, reorder: Int,
-                       noiseReduction: CleanupNoiseReduction,
-                       monitor: @Sendable () throws -> Void) async throws -> NativeVideoDiagnostics {
+final class NativeGPUVideoEncoder {
+    private let layout: SuperResolutionLayout
+    private let noiseReduction: CleanupNoiseReduction
+    private let inputPool: CVPixelBufferPool
+    private let outputPool: CVPixelBufferPool
+    private let inputFormat: OSType
+    let lookAhead: Int
+    private var idle: PreparedVideoProcessor?
+    private var nextStart: Double?
+
+    init(layout: SuperResolutionLayout, noiseReduction: CleanupNoiseReduction) throws {
+        self.layout = layout
+        self.noiseReduction = noiseReduction
+        let processor = try PreparedVideoProcessor(layout: layout, noiseReduction: noiseReduction)
+        do {
+            inputPool = try SuperResolutionEncoder.pool(attributes: processor.sourceAttributes, width: layout.inputWidth, height: layout.inputHeight)
+            outputPool = try SuperResolutionEncoder.pool(attributes: processor.destinationAttributes, width: layout.outputWidth, height: layout.outputHeight)
+            inputFormat = try SuperResolutionEncoder.pixelFormat(processor.sourceAttributes)
+            lookAhead = processor.lookAhead
+            idle = processor
+        } catch { processor.end(); throw error }
+    }
+
+    isolated deinit { idle?.end() }
+
+    func export(input: URL, output: URL, start: Double, length: Double, rate: Double, reorder: Int,
+                monitor: @Sendable () throws -> Void) async throws -> NativeVideoDiagnostics {
         try Task.checkCancellation()
         let started = ContinuousClock.now
         let deadline = started + .seconds(600)
@@ -225,13 +247,19 @@ enum NativeGPUVideoEncoder {
         // An edit-list seek inside a frame can expose that frame again at t=0.
         // It already belongs to the preceding job; retain only the next frame.
         let minimumPTS = max(0, ceil(start * rate - 0.00001) / rate - start)
-        let frames = try HardwareVideoFrames(asset: asset, track: track, length: length, reorder: reorder, minimumPTS: minimumPTS)
-        let processor = try PreparedVideoProcessor(layout: layout, noiseReduction: noiseReduction)
-        defer { processor.end() }
-        let renderer = try MetalVideoRenderer()
-        let inputPool = try SuperResolutionEncoder.pool(attributes: processor.sourceAttributes, width: layout.inputWidth, height: layout.inputHeight)
-        let outputPool = try SuperResolutionEncoder.pool(attributes: processor.destinationAttributes, width: layout.outputWidth, height: layout.outputHeight)
-        let inputFormat = try SuperResolutionEncoder.pixelFormat(processor.sourceAttributes)
+        let frames = try HardwareVideoFrames(asset: asset, track: track, length: length + Double(lookAhead) / rate,
+                                             reorder: reorder, minimumPTS: minimumPTS)
+        // Keep temporal references only on contiguous, successfully written cuts.
+        if let nextStart, nextStart != start { idle?.end(); idle = nil }
+        let processor = try idle ?? PreparedVideoProcessor(layout: layout, noiseReduction: noiseReduction)
+        idle = nil
+        var reuse = false
+        defer {
+            if reuse, idle == nil { idle = processor; nextStart = start + length }
+            else { processor.end() }
+        }
+        let previousPasses = processor.metalPasses, previousSeconds = processor.metalSeconds
+        let origin = CMTime(seconds: start, preferredTimescale: 120000)
         let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
         let fourK = layout.outputWidth > 1920 || layout.outputHeight > 1080
         let settings: [String: Any] = [AVVideoCodecKey: fourK ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
@@ -276,21 +304,21 @@ enum NativeGPUVideoEncoder {
                     let x = Double(layout.inputWidth) / Double(CVPixelBufferGetWidth(frame.buffer))
                     let y = Double(layout.inputHeight) / Double(CVPixelBufferGetHeight(frame.buffer))
                     let scaled = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: y, kCIInputAspectRatioKey: x / y])
-                    let info = try renderer.render(scaled, to: input)
+                    let info = try processor.renderer.render(scaled, to: input)
                     stats.metalPasses += info.passCount; stats.metalSeconds += info.kernelExecutionTime
                 }
                 CVBufferPropagateAttachments(frame.buffer, input)
                 pending.append((input, frame.pts, frame.duration))
                 stats.hardwareDecodedFrames += 1
             }
-            guard let item = pending.first else { break }
+            guard let item = pending.first, item.1.seconds < length - 0.00001 else { break }
             guard lastPTS == nil || CMTimeCompare(item.1, lastPTS!) > 0 else { throw PreparationFailure.failed }
             let destination = try await SuperResolutionEncoder.allocate(outputPool)
             CVBufferPropagateAttachments(item.0, destination)
             let future = try pending.dropFirst().map { value -> VTFrameProcessorFrame in
-                guard let frame = VTFrameProcessorFrame(buffer: value.0, presentationTimeStamp: value.1) else { throw PreparationFailure.failed }; return frame
+                guard let frame = VTFrameProcessorFrame(buffer: value.0, presentationTimeStamp: origin + value.1) else { throw PreparationFailure.failed }; return frame
             }
-            try await processor.process(source: item.0, destination: destination, pts: item.1, next: future)
+            try await processor.process(source: item.0, destination: destination, pts: origin + item.1, next: future)
             let until = ContinuousClock.now + .seconds(10)
             // Processing has finished; the writer only reads this buffer from here on.
             nonisolated(unsafe) let finished = destination
@@ -313,7 +341,9 @@ enum NativeGPUVideoEncoder {
         receiver.finish(); await writer.finishWriting()
         guard writer.status == .completed else { throw PreparationFailure.failed }
         try Task.checkCancellation(); try monitor(); complete = true
-        stats.metalPasses += processor.metalPasses; stats.metalSeconds += processor.metalSeconds
+        reuse = true
+        stats.metalPasses += processor.metalPasses - previousPasses
+        stats.metalSeconds += processor.metalSeconds - previousSeconds
         let elapsed = started.duration(to: .now).components
         stats.processingSeconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
         return stats

@@ -101,13 +101,22 @@ import Foundation
         let nativeOutput = folder.appendingPathComponent("heartbeat-native.mp4")
         let nativeLayout = SuperResolutionLayout(backend: .lanczos, scale: 1, inputWidth: 1920,
             inputHeight: 1080, outputWidth: 1920, outputHeight: 1080)
-        let native = try await NativeGPUVideoEncoder.export(input: folder.appendingPathComponent("cleanup.mp4"),
-            output: nativeOutput, layout: nativeLayout, start: 0, length: 6, rate: 30, reorder: 3,
-            noiseReduction: .gpu, monitor: { try nativeHeartbeat.probe() })
+        let encoder = try await NativeGPUVideoEncoder(layout: nativeLayout, noiseReduction: .gpu)
+        let native = try await encoder.export(input: folder.appendingPathComponent("cleanup.mp4"),
+            output: nativeOutput, start: 0, length: 6, rate: 30, reorder: 3,
+            monitor: { try nativeHeartbeat.probe() })
         try check(native.frames == 180 && native.hardwareDecodedFrames == 180 && native.metalPasses > 0,
                   "Responsiveness regression bypassed compressed-input GPU processing")
         try check(nativeHeartbeat.count > 0, "MainActor heartbeat never ran during native processing")
         print("PASS compressed GPU MainActor heartbeat: \(nativeHeartbeat.count) probes, \(native.frames) frames")
+        if TemporalNoiseFilterSupport.unavailableReason == nil {
+            let temporal = try await NativeGPUVideoEncoder(layout: nativeLayout, noiseReduction: .appleTemporal)
+            let result = try await temporal.export(input: folder.appendingPathComponent("cleanup.mp4"),
+                output: folder.appendingPathComponent("heartbeat-temporal.mp4"), start: 0, length: 1,
+                rate: 30, reorder: 3, monitor: {})
+            try check(result.frames == 30 && result.hardwareDecodedFrames > result.frames,
+                      "Temporal references must cross a cut without extending output")
+        }
         let rawHeartbeat = Heartbeat()
         let rawLayout = SuperResolutionLayout(backend: .lanczos, scale: 2, inputWidth: 960,
             inputHeight: 540, outputWidth: 1920, outputHeight: 1080)
