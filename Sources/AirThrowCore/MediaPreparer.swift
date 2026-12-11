@@ -838,7 +838,7 @@ public struct MediaPreparer: Sendable {
             }
             PreparationTrace.mark(.sourceProbe)
             let videoInput = try await probe(source.url, headers: source.headers, executable: ffprobe,
-                                             hls: allowHLSInput)
+                                             hls: allowHLSInput, inspectStart: allowHLSInput && source.enhancement != .original)
             if source.audioProcessing.isActive, videoInput.format.format_name == "hls" {
                 throw AppFailure(.unsupportedOperation, "Audio adjustments require file-based video. HLS streams are not supported.")
             }
@@ -1093,7 +1093,8 @@ public struct MediaPreparer: Sendable {
                    !(source.enhancement.cleansUp && noiseReduction == .ffmpeg) {
                     return try await nativePrepared(workspace: workspace, source: source, plan: plan,
                         layout: layout, ffmpeg: ffmpeg, ffprobe: ffprobe, host: host, duration: videoDuration!,
-                        cached: bounded && mode == .progressiveHLS, hlsInput: allowHLSInput, subtitles: subtitleTracks, noiseReduction: noiseReduction)
+                        cached: bounded && mode == .progressiveHLS, hlsInput: allowHLSInput, subtitles: subtitleTracks, noiseReduction: noiseReduction,
+                        videoLeadIn: videoInput.videoLeadIn(stream: plan.video))
                 }
                 if source.enhancement.cleansUp && noiseReduction == .gpu {
                     throw AppFailure(.unsupportedOperation, "GPU cleanup needs progressive, square-pixel BT.709 H.264 or HEVC video. Choose FFmpeg cleanup for this source.")
@@ -1332,7 +1333,7 @@ public struct MediaPreparer: Sendable {
     private func nativePrepared(workspace: PreparationWorkspace, source: ResolvedSource, plan: PreparationPlan,
                                 layout: SuperResolutionLayout, ffmpeg: String, ffprobe: String, host: String,
                                 duration: Double, cached: Bool, hlsInput: Bool, subtitles: [(input: Int, stream: Stream)],
-                                noiseReduction: CleanupNoiseReduction) async throws -> PreparedMedia {
+                                noiseReduction: CleanupNoiseReduction, videoLeadIn: Double) async throws -> PreparedMedia {
         let maximumBytes = maximumBytes
         let metrics = NativeVideoMetrics()
         let noise = source.enhancement.cleansUp ? noiseReduction : .ffmpeg
@@ -1348,7 +1349,8 @@ public struct MediaPreparer: Sendable {
             var success = false
             defer { if !success { try? FileManager.default.removeItem(at: directory) } }
             let began = ContinuousClock.now
-            var args = ["-v", "error", "-nostdin", "-n", "-ss", MediaClock.seconds(start)]
+            // Align HLS seeks to the first picture, excluding AAC priming from the video grid.
+            var args = ["-v", "error", "-nostdin", "-n", "-ss", MediaClock.seconds(start + videoLeadIn)]
                 + (try Self.inputArguments(url: source.url, headers: source.headers, hls: hlsInput))
             if cached, let audio = source.audio {
                 args += ["-ss", MediaClock.seconds(start)] + (try Self.inputArguments(url: audio.url, headers: audio.headers, hls: hlsInput))
@@ -2974,7 +2976,7 @@ public struct MediaPreparer: Sendable {
     }
 
     private func probe(_ url: URL, headers: [String: String], executable: String, local: Bool = false,
-                       mpegts: Bool = false, hls: Bool = false, inspectClocks: Bool = false) async throws -> Probe {
+                       mpegts: Bool = false, hls: Bool = false, inspectClocks: Bool = false, inspectStart: Bool = false) async throws -> Probe {
         let isLocal = local || url.isFileURL
         if isLocal { _ = try MediaInput.localFile(url) }
         else { _ = try MediaInput.url(url.absoluteString) }
@@ -2988,9 +2990,10 @@ public struct MediaPreparer: Sendable {
         } else {
             options = try Self.inputOptions(headers: headers, hls: hls)
         }
-        let arguments = ["-v", "error"] + options + ["-show_data", "-show_entries",
+        let initialPackets = inspectStart ? ["-read_intervals", "%+#64"] : []
+        let arguments = ["-v", "error"] + options + initialPackets + ["-show_data", "-show_entries",
             "format=duration,size,format_name,start_time:stream=time_base,start_time,index,codec_type,codec_name,has_b_frames,codec_tag_string,pix_fmt,width,height,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,extradata,color_range,color_transfer,color_primaries,color_space,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data:stream_tags=language,title"
-                + (inspectClocks ? ":packet=stream_index,pts,dts" : ""),
+                + (inspectClocks || inspectStart ? ":packet=stream_index,pts,dts" : ""),
             "-of", "json", "-i", isLocal ? url.path : url.absoluteString]
         let data = try await runProbe(executable: executable, arguments: arguments,
                                       timeout: .seconds(mpegts ? 8 : 40), retry: !isLocal)
@@ -3021,6 +3024,15 @@ public struct MediaPreparer: Sendable {
         let format: Format
         let packets: [Packet]?
         struct Packet: Decodable { let stream_index: Int; let pts: Int64?; let dts: Int64? }
+        func videoLeadIn(stream: Stream) -> Double {
+            guard format.format_name == "hls", let origin = Double(format.start_time ?? ""),
+                  let scale = try? RemuxTimeline.timeBase(stream.time_base),
+                  let first = packets?.filter({ $0.stream_index == stream.index }).compactMap(\.pts).min(),
+                  let rate = stream.frameRate, rate > 0 else { return 0 }
+            let delta = Double(first) * scale - origin
+            return delta > 0 && delta < 1 / rate ? delta : 0
+        }
+
         var videoReorderDelay: Double {
             guard let video = streams.first(where: { $0.codec_type == "video" }),
                   let timeBase = try? RemuxTimeline.timeBase(video.time_base) else { return 0 }

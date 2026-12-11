@@ -115,13 +115,14 @@ import Foundation
             ("cleanup-fractional", .cleanup1080, .lowLatency, false, false),
             ("ai", .upscale1080, .lowLatency, false, false),
             ("ai", .upscale1080, .lowLatency, true, true),
+            ("timeline", .upscale1080, .lowLatency, true, false),
             ("remux", .original, .automatic, true, false),
             ("audio", .original, .automatic, true, false),
             ("convert", .original, .automatic, true, false)
         ] {
-            let ext = ["remux", "audio", "convert"].contains(name) ? "mkv" : "mp4"
+            let ext = name == "timeline" ? "m3u8" : ["remux", "audio", "convert"].contains(name) ? "mkv" : "mp4"
             let input = remote ? base.appendingPathComponent("\(name).\(ext)") : folder.appendingPathComponent("\(name).\(ext)")
-            let source = ResolvedSource(url: input, needsDelivery: true, delivery: .file, conversionPolicy: .allowVideo)
+            let source = ResolvedSource(url: input, needsDelivery: true, delivery: ext == "m3u8" ? .hls : .file, conversionPolicy: .allowVideo)
                 .withEnhancement(enhancement, upscaler: backend)
             let began = Date()
             let prepared = try await MediaPreparer(environment: environment, preferences: PreparationPreferences(noiseReduction: name == "cleanup" && !remote && !cached ? .automatic : .gpu))
