@@ -47,6 +47,7 @@ final class CachedHLS {
     private var generationQueue: [Int] = []
     private var activeGeneration: Int?
     private var prefetch: Task<Void, Never>?
+    private var retryAfter: [Int: ContinuousClock.Instant] = [:]
     private var retained: [Int: Date] = [:]
     private var pins: [Int: Int] = [:]
     private var seekReservations: [UUID: [Int]] = [:]
@@ -297,7 +298,7 @@ final class CachedHLS {
         }
     }
 
-    private func ensure(_ index: Int) async throws {
+    private func ensure(_ index: Int, speculative: Bool = false) async throws {
         try Task.checkCancellation()
         guard !stopped else { throw CancellationError() }
         if retained[index] != nil { return }
@@ -337,7 +338,18 @@ final class CachedHLS {
                 self.prune(toBudget: true, reserving: self.productionReserve)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let started = ContinuousClock.now
-                let output = try await generate(index, start, length, directory)
+                let output: (height: Int?, frameRate: Double?)
+                do {
+                    output = try await generate(index, start, length, directory)
+                } catch let error as URLError where Self.transient(error) {
+                    try Task.checkCancellation()
+                    guard !speculative || self.pins[index] != nil else { throw error }
+                    try FileManager.default.removeItem(at: directory)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try await Task.sleep(for: .milliseconds(200))
+                    output = try await generate(index, start, length, directory)
+                }
+                self.retryAfter[index] = nil
                 try self.recordBandwidth(index)
                 self.videoHeight = output.height; self.videoFrameRate = output.frameRate
                 try Task.checkCancellation()
@@ -350,7 +362,10 @@ final class CachedHLS {
             } catch {
                 try? FileManager.default.removeItem(at: directory)
                 self.retained.removeValue(forKey: index)
-                if !(error is CancellationError), !self.stopped {
+                if speculative, self.pins[index] == nil,
+                   let network = error as? URLError, Self.transient(network) {
+                    self.retryAfter[index] = .now + .seconds(2)
+                } else if !(error is CancellationError), !self.stopped, !Task.isCancelled {
                     self.productionCancelled = true
                     let failure = (error as? PreparationFailure) ?? (error as? RemuxIndexFailure)?.preparationFailure ?? .failed
                     self.onFailure?(failure)
@@ -360,6 +375,11 @@ final class CachedHLS {
         }
         jobs[index] = job; onActivity?(true)
         try await job.value
+    }
+
+    private static func transient(_ error: URLError) -> Bool {
+        [.networkConnectionLost, .timedOut, .cannotConnectToHost, .notConnectedToInternet,
+         .cannotFindHost, .dnsLookupFailed].contains(error.code)
     }
 
     func updatePosition(_ seconds: Double, playing: Bool = false) {
@@ -384,6 +404,7 @@ final class CachedHLS {
         // outrun playback may bank surplus all the way to the byte budget.
         let last = pacing.canBuildSurplus ? count - 1 : chunkIndex(at: position + aheadSeconds)
         guard let next = (first...last).first(where: { retained[$0] == nil }) else { return }
+        if let retry = retryAfter[next], ContinuousClock.now < retry { return }
         // Speculation must not evict the buffer it just built to make room for
         // more speculation. HTTP demand can still prune and use the full budget.
         guard (try? workspace.checkSize(maximumBytes - productionReserve)) != nil else { return }
@@ -391,7 +412,7 @@ final class CachedHLS {
             guard let self else { return }
             defer { self.prefetch = nil; self.schedulePrefetch() }
             guard !Task.isCancelled, self.playing else { return }
-            _ = try? await self.ensure(next)
+            _ = try? await self.ensure(next, speculative: true)
         }
     }
 

@@ -28,10 +28,18 @@ enum HelperProcess {
 
     static func run(executable: String, arguments: [String], timeout: Duration? = .seconds(40),
                     outputLimit: Int = 8 * 1024 * 1024,
+                    retryableTransfer: Bool = false,
                     monitor: (@Sendable () throws -> Void)? = nil) async throws -> Data {
         let result = try await execute(executable: executable, arguments: arguments, timeout: timeout,
                                        outputLimit: outputLimit, monitor: monitor)
-        guard result.succeeded else { throw ResolutionFailure.failed }
+        guard result.succeeded else {
+            if retryableTransfer && ["Connection reset", "Operation timed out", "Connection refused",
+                                     "HTTP error 5", "Server returned 5", "Stream ends prematurely"]
+                .contains(where: { result.stderr.range(of: Data($0.utf8)) != nil }) {
+                throw URLError(.networkConnectionLost)
+            }
+            throw ResolutionFailure.failed
+        }
         return result.output
     }
 

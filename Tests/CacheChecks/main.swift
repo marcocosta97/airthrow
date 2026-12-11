@@ -251,6 +251,25 @@ struct CacheChecks {
         limited.stop(); await limited.waitForJobs()
         report("PASS space pressure stops speculation while HTTP demand can still generate chunks")
 
+        let interrupted = ChunkGate()
+        let recovered = CacheProducer()
+        let resilient = try CachedHLS(workspace: PreparationWorkspace(), duration: 18, fragmented: false,
+                                      preferences: PreparationPreferences()) { index, _, _, directory in
+            if index == 1, interrupted.claim() { throw URLError(.networkConnectionLost) }
+            return try await recovered.produce(index, directory: directory)
+        }
+        var retriesFailed = false
+        resilient.onFailure = { _ in retriesFailed = true }
+        try await resilient.warmUp()
+        resilient.updatePosition(0, playing: true)
+        try await Task.sleep(for: .milliseconds(150))
+        try check(!retriesFailed && recovered.finished == [0], "A speculative disconnect ended playback or spun")
+        let requestedAgain = try await resilient.resource("segment000001.ts")
+        resilient.release(requestedAgain)
+        resilient.stop(); await resilient.waitForJobs()
+        try check(!retriesFailed && recovered.finished.contains(1), "Demand did not bypass speculative backoff")
+        report("PASS transient prefetch failure preserves playback and allows immediate demand")
+
         let failingWorkspace = try PreparationWorkspace()
         let failingProducer = CacheProducer()
         let failing = try CachedHLS(workspace: failingWorkspace, duration: 120, fragmented: false,

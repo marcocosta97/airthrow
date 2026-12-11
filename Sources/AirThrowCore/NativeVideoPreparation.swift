@@ -81,13 +81,15 @@ final class NativeInputPrefetch: @unchecked Sendable {
     }
     func take(index: Int) async throws -> NativeInputClip {
         let (id, task) = try job(index)
-        let clip = try await withTaskCancellationHandler { try await task.value } onCancel: {
+        let clip = try await withTaskCancellationHandler {
+            defer { lock.withLock { if pending?.id == id { pending = nil } } }
+            return try await task.value
+        } onCancel: {
             self.lock.withLock {
                 if self.pending?.id == id { task.cancel(); self.pending = nil; self.retire(task) }
             }
         }
         try Task.checkCancellation()
-        lock.withLock { if pending?.id == id { pending = nil } }
         if Double(index + 1) * 6 < duration { _ = try job(index + 1) }
         return clip
     }

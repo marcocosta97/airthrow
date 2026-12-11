@@ -1361,7 +1361,8 @@ public struct MediaPreparer: Sendable {
                 if plan.audioAction == .convert { args += ["-af", "asetpts=PTS-STARTPTS,apad"] }
             } else { args += ["-an"] }
             args += ["-t", MediaClock.seconds(length), "-avoid_negative_ts", "disabled", "-map_metadata", "0", "-movflags", "+faststart", file.path]
-            _ = try await HelperProcess.run(executable: ffmpeg, arguments: args, timeout: .seconds(120), outputLimit: 4096, monitor: monitor)
+            _ = try await HelperProcess.run(executable: ffmpeg, arguments: args, timeout: .seconds(120), outputLimit: 4096,
+                                             retryableTransfer: cached, monitor: monitor)
             try Task.checkCancellation(); try monitor()
             let bytes = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
             let elapsed = began.duration(to: .now).components
@@ -1496,7 +1497,7 @@ public struct MediaPreparer: Sendable {
                 throw PreparationFailure.storageLimit
             }
             _ = try await HelperProcess.run(executable: ffmpeg, arguments: arguments,
-                timeout: timeout, outputLimit: 4096, monitor: monitor)
+                timeout: timeout, outputLimit: 4096, retryableTransfer: cached, monitor: monitor)
             try monitor()
             return raw
         }
@@ -1903,7 +1904,7 @@ public struct MediaPreparer: Sendable {
             trace?.mark(.chunkMux)
             do {
                 _ = try await HelperProcess.run(executable: executable, arguments: chunk,
-                                                timeout: index == 0 ? startupTimeout : timeout, outputLimit: 64 * 1024,
+                                                timeout: index == 0 ? startupTimeout : timeout, outputLimit: 64 * 1024, retryableTransfer: true,
                                                 monitor: { try workspace.checkSize(maximumBytes) })
             } catch ResolutionFailure.timedOut { throw PreparationFailure.stalled }
             trace?.mark(.chunkManifest)
