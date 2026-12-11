@@ -8,6 +8,11 @@ struct PreparationPacing {
     private(set) var largestChunkBytes: Int64 = 0
     private var deviation = 0.0
 
+    var startupChunks: Int {
+        guard let speed, speed < 2 else { return 1 }
+        return speed >= 1.3 ? 2 : 3
+    }
+
     func horizon(baseline: Double) -> Double {
         guard canBuildSurplus else { return baseline }
         // Bank a modest surplus for steady links and more when fetch or GPU times fluctuate.
@@ -245,7 +250,7 @@ final class CachedHLS {
         if count > 0 { pins[index] = count } else { pins.removeValue(forKey: index) }
     }
 
-    func warmUp(at seconds: Double = 0) async throws {
+    func warmUp(at seconds: Double = 0, adaptive: Bool = false) async throws {
         // Native VOD inspection needs the opening chunk; a replacement also
         // needs its seek target before handoff. Skip the intervening chunks.
         try await ensure(0)
@@ -253,6 +258,14 @@ final class CachedHLS {
             let target = clampedTarget(seconds)
             position = target
             for index in chunksCovering(target) { try await ensure(index) }
+        } else if adaptive {
+            // Re-evaluate after each clip so model startup alone cannot force a long preroll.
+            var index = 1
+            while index < min(count, pacing.startupChunks), starts[index] < aheadSeconds,
+                  (try? workspace.checkSize(maximumBytes - productionReserve)) != nil {
+                try await ensure(index)
+                index += 1
+            }
         }
     }
 

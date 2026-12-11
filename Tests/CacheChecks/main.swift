@@ -87,6 +87,11 @@ struct CacheChecks {
         measured.record(mediaSeconds: 6, elapsedSeconds: 3, bytes: 8000)
         try check(measured.canBuildSurplus && measured.secondsPerMediaSecond == 0.5 && measured.speed == 2,
                   "Faster-than-playback production could not build surplus")
+        for (elapsed, expected) in [(2.5, 1), (4.0, 2), (5.0, 3), (9.0, 3)] {
+            var startup = PreparationPacing()
+            startup.record(mediaSeconds: 6, elapsedSeconds: elapsed, bytes: 100)
+            try check(startup.startupChunks == expected, "Unexpected enhancement preroll")
+        }
         let steady = measured.horizon(baseline: 45)
         measured.record(mediaSeconds: 6, elapsedSeconds: 7, bytes: 8000)
         try check(steady > 60 && steady <= 90 && measured.horizon(baseline: 45) > steady,

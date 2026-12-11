@@ -2119,7 +2119,7 @@ public struct MediaPreparer: Sendable {
                          duration: Double, plan: PreparationPlan, startPosition: Double?) async throws -> PreparedMedia {
         do {
             try await withTaskCancellationHandler {
-                try await cache.warmUp(at: startPosition ?? 0)
+                try await cache.warmUp(at: startPosition ?? 0, adaptive: plan.enhancement != .original)
                 try Task.checkCancellation()
             } onCancel: { Task { @MainActor in cache.stop() } }
             let server = try await MediaHTTPServer.start(file: workspace.directory.appendingPathComponent("media.m3u8"),
