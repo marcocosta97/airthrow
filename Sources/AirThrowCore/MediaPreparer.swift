@@ -1122,7 +1122,7 @@ public struct MediaPreparer: Sendable {
                     return try await nativePrepared(workspace: workspace, source: source, plan: plan,
                         layout: layout, ffmpeg: ffmpeg, ffprobe: ffprobe, host: host, duration: videoDuration!,
                         cached: bounded && mode == .progressiveHLS, hlsInput: allowHLSInput, subtitles: subtitleTracks, noiseReduction: noiseReduction,
-                        videoLeadIn: videoInput.videoLeadIn(stream: plan.video))
+                        videoLeadIn: videoInput.format.format_name == "hls" ? videoInput.videoLeadIn(stream: plan.video) : nil)
                 }
                 if source.enhancement.cleansUp && noiseReduction == .gpu {
                     throw AppFailure(.unsupportedOperation, "GPU cleanup needs progressive, square-pixel BT.709 H.264 or HEVC video. Choose FFmpeg cleanup for this source.")
@@ -1361,7 +1361,7 @@ public struct MediaPreparer: Sendable {
     private func nativePrepared(workspace: PreparationWorkspace, source: ResolvedSource, plan: PreparationPlan,
                                 layout: SuperResolutionLayout, ffmpeg: String, ffprobe: String, host: String,
                                 duration: Double, cached: Bool, hlsInput: Bool, subtitles: [(input: Int, stream: Stream)],
-                                noiseReduction: CleanupNoiseReduction, videoLeadIn: Double) async throws -> PreparedMedia {
+                                noiseReduction: CleanupNoiseReduction, videoLeadIn: Double?) async throws -> PreparedMedia {
         let maximumBytes = maximumBytes
         let metrics = NativeVideoMetrics()
         let noise = source.enhancement.cleansUp ? noiseReduction : .ffmpeg
@@ -1372,6 +1372,9 @@ public struct MediaPreparer: Sendable {
         }
         let encoder = try await NativeGPUVideoEncoder(layout: layout, noiseReduction: noise)
         let context = Double(encoder.lookAhead) / plan.video.frameRate!
+        // Seek slightly before HLS cuts so MP4 edit lists cannot clamp a
+        // preceding picture to zero when the source clock moves between GOPs.
+        @Sendable func preroll(_ start: Double) -> Double { videoLeadIn != nil && start > 0 ? 0.2 : 0 }
         let compressed = NativeInputPrefetch(duration: duration, cached: cached) { _, start, length in
             let directory = workspace.directory.appendingPathComponent("input-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1380,17 +1383,17 @@ public struct MediaPreparer: Sendable {
             defer { if !success { try? FileManager.default.removeItem(at: directory) } }
             let began = ContinuousClock.now
             // Align HLS seeks to the first picture, excluding AAC priming from the video grid.
-            var args = ["-v", "error", "-nostdin", "-n", "-ss", MediaClock.seconds(start + videoLeadIn)]
+            var args = ["-v", "error", "-nostdin", "-n", "-ss", MediaClock.seconds(start - preroll(start) + (videoLeadIn ?? 0))]
                 + (try Self.inputArguments(url: source.url, headers: source.headers, hls: hlsInput))
             if cached, let audio = source.audio {
-                args += ["-ss", MediaClock.seconds(start)] + (try Self.inputArguments(url: audio.url, headers: audio.headers, hls: hlsInput))
+                args += ["-ss", MediaClock.seconds(start - preroll(start))] + (try Self.inputArguments(url: audio.url, headers: audio.headers, hls: hlsInput))
             }
             args += ["-map", "0:\(plan.video.index)", "-c:v", "copy"]
             if cached {
                 args += ["-map", "\(plan.audioInput):\(plan.audio.index)"] + Self.audioArguments(stream: plan.audio, action: plan.audioAction)
                 if plan.audioAction == .convert { args += ["-af", "asetpts=PTS-STARTPTS,apad"] }
             } else { args += ["-an"] }
-            args += ["-t", MediaClock.seconds(length + context), "-avoid_negative_ts", "disabled", "-map_metadata", "0", "-movflags", "+faststart", file.path]
+            args += ["-t", MediaClock.seconds(length + context + preroll(start)), "-avoid_negative_ts", "disabled", "-map_metadata", "0", "-movflags", "+faststart", file.path]
             _ = try await HelperProcess.run(executable: ffmpeg, arguments: args, timeout: .seconds(120), outputLimit: 4096,
                                              retryableTransfer: cached, monitor: monitor)
             try Task.checkCancellation(); try monitor()
@@ -1406,7 +1409,7 @@ public struct MediaPreparer: Sendable {
             defer { metrics.endProcessing() }
             let result = try await encoder.export(input: input.url, output: input.video,
                 start: start, length: length, rate: plan.video.frameRate!, reorder: plan.video.has_b_frames ?? 0,
-                monitor: monitor)
+                preroll: preroll(start), monitor: monitor)
             metrics.processed(result)
             return input
         }
@@ -1416,7 +1419,10 @@ public struct MediaPreparer: Sendable {
                 defer { withExtendedLifetime(input) {} }
                 var args = ["-v", "error", "-nostdin", "-n", "-i", input.video.path]
                 // Stream copy can expose negative AAC preroll from the compressed MP4 edit list.
-                if hls { args += ["-i", input.url.path, "-map", "0:v:0", "-map", "1:a:0", "-ss", "0"] }
+                if hls {
+                    args += ["-itsoffset", MediaClock.seconds(-preroll(Double(index) * 6)),
+                             "-i", input.url.path, "-map", "0:v:0", "-map", "1:a:0", "-ss", "0"]
+                }
                 else { args += ["-map", "0:v:0", "-an"] }
                 args += ["-c", "copy", "-t", MediaClock.seconds(length), "-map_metadata", "-1"]
                 if plan.fragmentedHLS { args += ["-tag:v", "hvc1"] }
@@ -1457,7 +1463,8 @@ public struct MediaPreparer: Sendable {
             var parts: [String] = []
             var start = 0.0
             while start < duration {
-                try Task.checkCancellation(); let length = min(6, duration - start)
+                try Task.checkCancellation()
+                let length = duration - start < 6.25 ? duration - start : 6
                 try await piece(index: parts.count, length: length, directory: scratch, hls: false)
                 let name = String(format: "part%06d.mp4", parts.count)
                 try FileManager.default.moveItem(at: scratch.appendingPathComponent("part.mp4"), to: scratch.appendingPathComponent(name))

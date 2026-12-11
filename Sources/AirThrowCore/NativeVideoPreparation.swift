@@ -75,7 +75,7 @@ final class NativeInputPrefetch: @unchecked Sendable {
             let fetch = fetch, id = UUID()
             let start = Double(index) * 6
             let remaining = duration - start
-            let length = cached && remaining < 6.25 ? remaining : min(6, remaining)
+            let length = remaining < 6.25 ? remaining : 6
             let previous = Array(draining.values)
             let task = Task {
                 for job in previous { _ = try? await job.value }
@@ -89,7 +89,7 @@ final class NativeInputPrefetch: @unchecked Sendable {
 
     @MainActor private func schedule(after index: Int) throws {
         let next = index + 1
-        guard Double(next) * 6 < duration, !cached || duration - Double(next) * 6 >= 0.25 else { return }
+        guard duration - Double(next) * 6 >= 0.25 else { return }
         if upstream != nil, cached, outputCache?.canOverlap(next) != true { return }
         _ = try job(next, ahead: true)
     }
@@ -270,7 +270,7 @@ final class NativeGPUVideoEncoder {
 
     isolated deinit { idle?.end() }
 
-    func export(input: URL, output: URL, start: Double, length: Double, rate: Double, reorder: Int,
+    func export(input: URL, output: URL, start: Double, length: Double, rate: Double, reorder: Int, preroll: Double = 0,
                 monitor: @Sendable () throws -> Void) async throws -> NativeVideoDiagnostics {
         try Task.checkCancellation()
         let started = ContinuousClock.now
@@ -279,8 +279,8 @@ final class NativeGPUVideoEncoder {
         guard try await !asset.load(.hasProtectedContent), let track = try await asset.loadTracks(withMediaType: .video).first else { throw PreparationFailure.unsupported }
         // An edit-list seek inside a frame can expose that frame again at t=0.
         // It already belongs to the preceding job; retain only the next frame.
-        let minimumPTS = max(0, ceil(start * rate - 0.00001) / rate - start)
-        let frames = try HardwareVideoFrames(asset: asset, track: track, length: length + Double(lookAhead) / rate,
+        let minimumPTS = preroll > 0 ? preroll : max(0, ceil(start * rate - 0.00001) / rate - start)
+        let frames = try HardwareVideoFrames(asset: asset, track: track, length: preroll + length + Double(lookAhead) / rate,
                                              reorder: reorder, minimumPTS: minimumPTS)
         // Keep temporal references only on contiguous, successfully written cuts.
         if let nextStart, nextStart != start { idle?.end(); idle = nil }
@@ -293,6 +293,7 @@ final class NativeGPUVideoEncoder {
         }
         let previousPasses = processor.metalPasses, previousSeconds = processor.metalSeconds
         let origin = CMTime(seconds: start, preferredTimescale: 120000)
+        let trim = CMTime(seconds: preroll, preferredTimescale: 120000)
         let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
         let fourK = layout.outputWidth > 1920 || layout.outputHeight > 1080
         let settings: [String: Any] = [AVVideoCodecKey: fourK ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
@@ -341,7 +342,7 @@ final class NativeGPUVideoEncoder {
                     stats.metalPasses += info.passCount; stats.metalSeconds += info.kernelExecutionTime
                 }
                 CVBufferPropagateAttachments(frame.buffer, input)
-                pending.append((input, frame.pts, frame.duration))
+                pending.append((input, frame.pts - trim, frame.duration))
                 stats.hardwareDecodedFrames += 1
             }
             guard let item = pending.first, item.1.seconds < length - 0.00001 else { break }

@@ -50,7 +50,9 @@ def main():
         (folder / name).unlink(missing_ok=True)
     run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=30',
          '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '18',
-         '-vf', 'setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+         # One AAC frame of clock shift at a cut exposes repeated edit-list pictures.
+         '-vf', r'settb=1/90000,setpts=PTS+gte(T\,6)*1920,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+         '-fps_mode', 'passthrough', '-enc_time_base:v', '1:90000',
          '-c:v', 'libx264', '-preset', 'veryfast', '-g', '60', '-sc_threshold', '0',
          '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', 'bt709', '-color_trc', 'bt709',
          '-color_primaries', 'bt709', '-c:a', 'aac', '-ac', '2', '-hls_time', '2',
