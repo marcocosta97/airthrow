@@ -310,7 +310,9 @@ struct ControllerView: View {
         case .awaitingReceiver: return "Ready for AirPlay"
         case .ready: return "Ready"
         case .buffering: return PlaybackPolicy.bufferingLabel(status)
-        case .playing: return "Playing"
+        case .playing:
+            if status.preparationInProgress == true, status.playbackPath == .direct { return "Playing · Preparing video…" }
+            return "Playing"
         case .paused: return "Paused"
         case .ended: return "Finished"
         case .failed: return "Unable to play"

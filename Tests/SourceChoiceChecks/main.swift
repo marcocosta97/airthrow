@@ -204,6 +204,7 @@ struct SourceChoiceChecks {
         try await originalSourceChoiceUsesRequestedPolicy(website: website, native: native720,
                                                           conversion: conversion1080, prepareSource: prepareSource)
         try await failedEnhancementRestoresOriginal(url: audioURL)
+        try await playingEnhancement(url: videoURL, replacement: prepareSource)
         try await backendPreferences(website: website, source: remux1080, prepareSource: prepareSource)
         let genericPage = URL(string: "https://video.example/watch?id=generic-private-query")!
         try await explicitChoiceReResolves(website: genericPage, high: native1080, low: native720)
@@ -569,6 +570,48 @@ struct SourceChoiceChecks {
                   "Allowed video-conversion presentation could not load")
         await controller.shutdownAndWait()
         print("PASS Avoid video re-encoding restores Original and rejects every enhancement without replacing it")
+    }
+
+    static func playingEnhancement(url: URL, replacement: @escaping @Sendable (ResolvedSource) async throws -> PreparedMedia) async throws {
+        let requests = EnhancementRequests()
+        let controller = PlaybackController(resolveSource: { _ in ResolvedSource(url: url, delivery: .file) },
+            allowVideoConversion: true, prepareSource: { source in
+                await requests.record(source)
+                try await Task.sleep(for: .milliseconds(200))
+                if source.enhancement == .cleanup1080 { throw PreparationFailure.failed }
+                return try await replacement(source)
+            }, integratesWithSystemPlayback: false)
+        controller.setLocalDebugPlayback(true, showWindow: false)
+        controller.player.volume = 0
+        try controller.load(url.absoluteString)
+        _ = try await settle(controller, states: [.ready, .paused])
+        try controller.play()
+        _ = try await settle(controller, states: [.playing])
+        let first = controller.player.currentItem
+        let position = controller.player.currentTime().seconds
+        try controller.selectEnhancement(.cleanup1080)
+        try check(controller.snapshot.preparationInProgress == true && controller.player.rate > 0,
+                  "Enhancement paused the playing item before preparation")
+        try await Task.sleep(for: .milliseconds(350))
+        controller.refresh()
+        try check(controller.player.currentItem === first && controller.player.currentTime().seconds > position
+                  && controller.snapshot.state == .playing && controller.upscalerNote != nil,
+                  "Failed staging interrupted the current video")
+        try controller.selectEnhancement(.upscale1080)
+        try controller.selectEnhancement(.original)
+        try await Task.sleep(for: .milliseconds(250))
+        try check(controller.player.currentItem === first, "A cancelled enhancement replaced the original")
+        try controller.selectEnhancement(.upscale1080)
+        let deadline = Date().addingTimeInterval(10)
+        while controller.player.currentItem === first && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let installed = try await settle(controller, states: [.playing, .ended])
+        let choices = await requests.choices
+        try check(controller.player.currentItem !== first && installed.videoEnhancement == .upscale1080
+                  && choices.filter { $0 == .upscale1080 }.count == 1, "Staged replacement missing or prepared twice")
+        await controller.shutdownAndWait()
+        print("PASS playing enhancement stages, survives failure, cancels and installs once")
     }
 
     static func failedEnhancementRestoresOriginal(url: URL) async throws {

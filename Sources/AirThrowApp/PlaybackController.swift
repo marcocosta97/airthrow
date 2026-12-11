@@ -240,6 +240,13 @@ final class PlaybackController: ObservableObject {
     private var notifications: [NSObjectProtocol] = []
     private var timeObserver: Any?
     private var loadTask: Task<Void, Never>?
+    private var enhancementJob: UUID?
+    private struct StagedEnhancement {
+        let media: PreparedMedia
+        let asset: AVURLAsset
+        let relay: HTTPMediaRelay?
+        let trace: PreparationDiagnosticRecorder
+    }
     private var sampledVideo: StreamingVideoCharacteristics?
     private var hlsVariants: [HLSVariantSummary]?
     private var hlsVariantCount: Int?
@@ -1148,6 +1155,7 @@ final class PlaybackController: ObservableObject {
     private var loadInProgress: Bool { loading || resolving || preparing }
 
     func setVideoConversionAllowed(_ allowed: Bool) {
+        if !allowed { cancelEnhancement() }
         allowVideoConversion = allowed
         UserDefaults.standard.set(allowed, forKey: ConversionPolicy.preferenceKey)
         if !allowed, let url = originalSourceURL,
@@ -1410,7 +1418,7 @@ final class PlaybackController: ObservableObject {
             }
         }
         if sourceID == nil {
-            if enhancement != videoEnhancement || (upscaler != nil && upscaler != videoUpscaler)
+            if enhancementJob != nil || enhancement != videoEnhancement || (upscaler != nil && upscaler != videoUpscaler)
                 || processing != self.audioProcessing || recognizeImages != self.recognizeImageSubtitles {
                 try selectEnhancement(enhancement, upscaler: upscaler, output4K: target4K,
                                       audioProcessing: processing, recognizeImageSubtitles: recognizeImages)
@@ -1469,6 +1477,7 @@ final class PlaybackController: ObservableObject {
         let backend = upscaler ?? (follows ? SuperResolutionSupport.firstAvailable() : videoUpscaler)
         let optionsChanged = (audioProcessing ?? self.audioProcessing) != self.audioProcessing
             || (recognizeImageSubtitles ?? self.recognizeImageSubtitles) != self.recognizeImageSubtitles
+        cancelEnhancement()
         guard enhancement != videoEnhancement || (!follows && backend != videoUpscaler) || optionsChanged else { return }
         if enhancement == .original && videoEnhancement == .original && !optionsChanged {
             videoUpscaler = backend
@@ -1646,6 +1655,97 @@ final class PlaybackController: ObservableObject {
         drainingLoads[id] = loadTask
     }
 
+    private func cancelEnhancement() {
+        guard let id = enhancementJob else { return }
+        enhancementJob = nil
+        drainingLoads[id]?.cancel()
+    }
+
+    private static func applying(_ preferences: LoadPreferences, to original: ResolvedSource,
+                                 height: Double?) throws -> ResolvedSource {
+        var source = original
+        var choice = preferences.enhancement
+        if (height ?? 0) > 1080 {
+            if choice == .upscale1080 { choice = .upscale4K }
+            if choice == .cleanup1080 { choice = .cleanup4K }
+        }
+        if choice != .original {
+            let cleanupOnly = choice.cleansUp && height == choice.targetHeight.map(Double.init)
+            source = source.withEnhancement(choice, upscaler: cleanupOnly ? .automatic : preferences.upscaler,
+                followsUpscalerRanking: preferences.followsUpscalerRanking && !cleanupOnly)
+        }
+        source = source.withAudioProcessing(preferences.audioProcessing)
+            .withImageSubtitleRecognition(preferences.recognizeImageSubtitles)
+        if let subtitles = preferences.externalSubtitles {
+            guard !source.isLive else { throw AppFailure(.unsupportedOperation, "External subtitles are unavailable for live streams.") }
+            source = source.withExternalSubtitles(subtitles)
+        }
+        source.preparationPosition = preferences.resumePosition
+        return source
+    }
+
+    // Keep serving the original until the new delivery has passed native inspection.
+    private func stageEnhancement(_ url: URL, fallback: ResolvedSource?, preferences: LoadPreferences,
+                                  prepare: @escaping @Sendable (ResolvedSource) async throws -> PreparedMedia) {
+        cancelEnhancement()
+        let id = UUID()
+        enhancementJob = id
+        upscalerNote = nil
+        refresh()
+        drainingLoads[id] = Task { [weak self] in
+            guard let self else { return }
+            var pending: PreparedMedia?
+            var relay: HTTPMediaRelay?
+            defer {
+                if let pending { drain(pending) }
+                relay?.stop()
+                drainingLoads[id] = nil
+                if enhancementJob == id { enhancementJob = nil; refresh() }
+            }
+            do {
+                let candidates: [MediaCandidate]
+                var base: ResolvedSource
+                if let fallback {
+                    candidates = sourceCandidates
+                    base = fallback.withConversionPolicy(preferences.conversion)
+                } else {
+                    candidates = try await resolveCandidates(url)
+                    base = try MediaSelector.select(candidates, policy: preferences.conversion,
+                        sourceID: sourceChoice ?? preferences.pinnedSourceID, preferQuality: preferences.preferQuality)
+                    if sourceChoice == nil { base = MediaSelector.enhancementInput(for: base, in: candidates) }
+                }
+                try Task.checkCancellation()
+                guard !base.isLive else { throw PreparationFailure.unsupported }
+                let source = try Self.applying(preferences, to: base, height: Self.candidatesHeight(for: base, in: candidates))
+                if let variant = source.hlsVariant {
+                    relay = try await HTTPMediaRelay.start(source: source.url, variant: variant)
+                }
+                let input = relay?.url.map { source.withPreparationInput($0) } ?? source
+                let trace = PreparationDiagnosticRecorder()
+                let media = try await PreparationTrace.$current.withValue(trace) { try await prepare(input) }
+                pending = media
+                try Task.checkCancellation()
+                let asset = AVURLAsset(url: media.url)
+                guard try await asset.load(.isPlayable) else { throw PreparationFailure.failed }
+                if media.usesBoundedCache, let position = finite(player.currentTime().seconds) {
+                    try await media.prepareSeek(at: position)
+                }
+                if let failure = media.productionFailure { throw failure }
+                guard enhancementJob == id, !Task.isCancelled, !ended, failure == nil,
+                      playbackRequested, playbackOutputAvailable else { return }
+                let staged = StagedEnhancement(media: media, asset: asset, relay: relay, trace: trace)
+                pending = nil; relay = nil; enhancementJob = nil
+                sourceCandidates = candidates
+                startLoad(url, fallback: base, preservingQueue: queue != nil, titleOverride: title,
+                          sourceChoice: sourceChoice, changingSource: true, preferences: preferences, staged: staged)
+            } catch {
+                guard enhancementJob == id, !Task.isCancelled else { return }
+                upscalerNote = "Could not prepare the enhancement. The current video is unchanged."
+                notice = upscalerNote
+            }
+        }
+    }
+
     private func startLoad(_ url: URL, retry: Bool = false, fallback: ResolvedSource? = nil,
                            preservingQueue: Bool = false, autoplay: Bool = false, waitForReceiver: Bool = false,
                            titleOverride: String? = nil, sourceChoice: String? = nil,
@@ -1657,7 +1757,7 @@ final class PlaybackController: ObservableObject {
                            audioProcessing: AudioProcessingOptions? = nil,
                            recognizeImageSubtitles: Bool? = nil,
                            preferences: LoadPreferences? = nil, recordHistory: Bool = false,
-                           liveChannel: Bool? = nil) {
+                           liveChannel: Bool? = nil, staged: StagedEnhancement? = nil) {
         let resumedPosition = changingSource && !snapshot.isLive
             ? (pendingResumePosition ?? pendingSeek
                 ?? ((!loadInProgress && !probing && !probeRestoring)
@@ -1686,6 +1786,14 @@ final class PlaybackController: ObservableObject {
             preferences.resumeDuration = snapshot.duration ?? loadPreferences?.resumeDuration
         }
         if changingSource || retry || fallback != nil { preferences.followsLive = liveFollowRequested }
+        if staged == nil, changingSource, sourceChoice == self.sourceChoice,
+           preferences.enhancement != .original, !loadInProgress, failure == nil,
+           player.timeControlStatus == .playing, playbackRequested, pendingSeek == nil, !snapshot.isLive,
+           preparedMedia == nil, authenticatedMedia == nil, sharePlayback == nil,
+           selectedSource?.playbackPath == .direct, let prepareSource {
+            stageEnhancement(url, fallback: fallback, preferences: preferences, prepare: prepareSource)
+            return
+        }
         let retryRoute = hasOpenedPicker || playbackOutputAvailable
         let retainedCandidates = fallback == nil ? [] : sourceCandidates
         let receiverReplacement = player.currentItem != nil && (playbackOutputAvailable || playWhenReady)
@@ -1708,6 +1816,10 @@ final class PlaybackController: ObservableObject {
         let retainedShare = originalSourceURL == url && (changingSource || retry || fallback != nil) ? sharePlayback : nil
         if retainedShare != nil { sharePlayback = nil }
         resetItem(keepPlayerItem: true, preserveQueue: preservingQueue)
+        if let staged {
+            preparedMedia = staged.media
+            variantMediaRelay = staged.relay
+        }
         liveFollowRequested = preferences.followsLive
         replacingReceiverItem = receiverReplacement
         keepReceiverOnFailure = retainReceiver
@@ -1804,30 +1916,12 @@ final class PlaybackController: ObservableObject {
                 }
                 guard let self, !Task.isCancelled, self.generation == id else { return }
                 if self.loadingLiveChannel { source = source.withLivePresentation() }
-                var appliedEnhancement = preferences.enhancement
                 let sourceHeight = Self.candidatesHeight(for: source, in: self.sourceCandidates)
-                if (sourceHeight ?? 0) > 1080 {
-                    if appliedEnhancement == .upscale1080 { appliedEnhancement = .upscale4K }
-                    if appliedEnhancement == .cleanup1080 { appliedEnhancement = .cleanup4K }
-                }
-                if appliedEnhancement != .original {
-                    let cleanupOnly = appliedEnhancement.cleansUp
-                        && sourceHeight == appliedEnhancement.targetHeight.map(Double.init)
-                    let backend: VideoUpscaler = cleanupOnly ? .automatic : preferences.upscaler
-                    source = source.withEnhancement(appliedEnhancement, upscaler: backend,
-                                                    followsUpscalerRanking: preferences.followsUpscalerRanking && !cleanupOnly)
-                    self.videoUpscaler = backend
-                }
-                self.videoEnhancement = appliedEnhancement
+                source = try Self.applying(preferences, to: source, height: sourceHeight)
+                self.videoEnhancement = source.enhancement
+                if source.enhancement != .original { self.videoUpscaler = source.upscaler }
                 if (sourceHeight ?? 0) > 1080 { self.enhancementOutput4K = true }
-                source = source.withAudioProcessing(preferences.audioProcessing)
-                    .withImageSubtitleRecognition(preferences.recognizeImageSubtitles)
-                if let subtitles = preferences.externalSubtitles {
-                    guard !source.isLive else { throw AppFailure(.unsupportedOperation, "External subtitles are unavailable for live streams.") }
-                    source = source.withExternalSubtitles(subtitles)
-                }
-                source.preparationPosition = preferences.resumePosition
-                if let variant = source.hlsVariant {
+                if staged == nil, let variant = source.hlsVariant {
                     let relay = try await HTTPMediaRelay.start(source: source.url, variant: variant)
                     guard !Task.isCancelled, self.generation == id else { relay.stop(); return }
                     self.variantMediaRelay = relay
@@ -1864,7 +1958,7 @@ final class PlaybackController: ObservableObject {
                 self.resolving = false
                 var playbackURL = self.variantMediaRelay?.url ?? source.url
                 if source.needsPreparationPipeline {
-                    let trace = PreparationDiagnosticRecorder()
+                    let trace = staged?.trace ?? PreparationDiagnosticRecorder()
                     self.preparationTrace = trace
                     guard let prepareSource = self.prepareSource else { throw PreparationFailure.unsupported }
                     self.preparing = true
@@ -1883,7 +1977,8 @@ final class PlaybackController: ObservableObject {
                         preparationInput = source.withPreparationInput(local)
                     }
                     let prepared = try await PreparationTrace.$current.withValue(trace) {
-                        try await prepareSource(preparationInput)
+                        if let staged { return staged.media }
+                        return try await prepareSource(preparationInput)
                     }
                     guard !Task.isCancelled, self.generation == id else {
                         prepared.stop(); await prepared.waitForProducer(); return
@@ -1916,7 +2011,7 @@ final class PlaybackController: ObservableObject {
                 }
                 self.scheduleLoadTimeout(id: id)
                 self.refresh()
-                let asset = AVURLAsset(url: playbackURL)
+                let asset = staged?.asset ?? AVURLAsset(url: playbackURL)
                 self.loadingAsset = asset
                 let playable = try await asset.load(.isPlayable)
                 if ProcessInfo.processInfo.environment["AIRTHROW_DIAGNOSE_HLS_VARIANTS"] == "1",
@@ -2302,6 +2397,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func pause() {
+        cancelEnhancement()
         if waitingScreen.isActive { stop(); return }
         liveFollowRequested = false
         mediaItem?.automaticallyPreservesTimeOffsetFromLive = false
@@ -2402,6 +2498,7 @@ final class PlaybackController: ObservableObject {
         guard playbackOutputAvailable else {
             throw AppFailure(.routeRequired, "Choose a video receiver first.")
         }
+        cancelEnhancement()
         liveFollowRequested = followingLive
         configureLivePlayback()
         ended = false
@@ -2822,6 +2919,7 @@ final class PlaybackController: ObservableObject {
         }
         let installedPrepared = preparedMedia != nil && mediaItem != nil && player.currentItem === mediaItem
         generation = UUID()
+        cancelEnhancement()
         loadTask?.cancel(); loadTask = nil
         sampledVideo = nil
         sampleInspectionStatus = nil
@@ -2980,6 +3078,7 @@ final class PlaybackController: ObservableObject {
         metricsObserver?.cancel()
         mediaItem?.automaticallyPreservesTimeOffsetFromLive = false
         playbackErrorDismissed = false
+        cancelEnhancement()
         loadTask?.cancel(); loadTask = nil
         sampledVideo = nil
         sampleInspectionStatus = nil
@@ -3225,7 +3324,7 @@ final class PlaybackController: ObservableObject {
         if external && !probing && !probeRestoring && !probeRestoreFailed && player.rate > 0 {
             hasPlayed = true
             player.isMuted = false
-            notice = nil
+            if notice != upscalerNote { notice = nil }
         }
         // Observe the clock before publishing its new position. Receiver seeks
         // may trigger a KVO refresh before the time-jump notification arrives.
@@ -3255,7 +3354,7 @@ final class PlaybackController: ObservableObject {
         next.error = playbackErrorDismissed ? nil : failure
         next.errorReason = failureReason
         next.loadingPhase = httpLoginRequest != nil ? "authentication" : resolving ? "resolving" : (preparing ? "preparing" : nil)
-        next.preparationInProgress = preparedMedia?.sourceDuration != nil && preparedMedia?.isProducing == true && !loading ? true : nil
+        next.preparationInProgress = enhancementJob != nil || (preparedMedia?.sourceDuration != nil && preparedMedia?.isProducing == true && !loading) ? true : nil
         next.preparationSpeed = !loading && failure == nil ? preparedMedia?.preparationSpeed : nil
         next.playbackPath = failure == nil
             ? (actualPlaybackPath ?? (preparing ? selectedSource?.plannedPath : selectedSource?.playbackPath)) : nil
