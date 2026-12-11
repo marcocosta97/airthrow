@@ -88,7 +88,13 @@ def main():
     run(["ffmpeg", "-v", "error", "-i", folder / "short.mp4", "-c", "copy", "-hls_time", "1",
         "-hls_playlist_type", "vod", folder / "hls/stream.m3u8"])
 
+    playlists = []
     class Handler(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == '/hls/stream.m3u8':
+                playlists.append(1)
+            super().do_GET()
+
         def log_message(self, *_):
             pass
 
@@ -102,6 +108,8 @@ def main():
         print(result.stdout, end="")
         if result.returncode:
             raise RuntimeError(f"Native checks failed; see {folder / 'checks.log'}")
+        if len(playlists) != 2:
+            raise RuntimeError(f"Expected a single HLS probe and preparation, got {len(playlists)} playlist reads")
         streams = {}
         for file in sorted(folder.iterdir()):
             if file.suffix in (".mp4", ".ts") and file.stem not in fixture_names:

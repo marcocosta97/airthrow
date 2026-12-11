@@ -1514,11 +1514,21 @@ public struct MediaPreparer: Sendable {
                 filter += "deband=1thr=0.02:2thr=0.02:3thr=0.02,"
             }
             filter += "scale=w=\(layout.inputWidth):h=\(layout.inputHeight):flags=lanczos:out_color_matrix=bt709:out_range=tv,setsar=1,fps=\(rate),setpts=PTS-STARTPTS,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
-            let arguments = ["-v", "error", "-nostdin", "-n", "-ss", String(start)]
+            var arguments = ["-v", "error", "-nostdin", "-n", "-ss", String(start)]
                 + (try Self.inputArguments(url: source.url, headers: source.headers, hls: hlsInput))
-                + ["-map", "0:\(plan.video.index)", "-an", "-sn", "-dn", "-t", String(length), "-vf", filter,
+            if cached, let audio = source.audio {
+                arguments += ["-ss", String(start)] + (try Self.inputArguments(url: audio.url, headers: audio.headers, hls: hlsInput))
+            }
+            arguments += ["-map", "0:\(plan.video.index)", "-an", "-sn", "-dn", "-t", String(length), "-vf", filter,
                    "-c:v", "rawvideo", "-pix_fmt", "uyvy422", "-color_range", "tv", "-colorspace", "bt709",
                    "-color_primaries", "bt709", "-color_trc", "bt709", "-map_metadata", "-1", "-movflags", "+write_colr", raw.path]
+            // Demux once. While the GPU processes video, the audio is already ready to mux.
+            if cached {
+                arguments += ["-map", "\(plan.audioInput):\(plan.audio.index)", "-vn"]
+                    + Self.audioArguments(stream: plan.audio, action: .convert)
+                    + ["-af", "asetpts=PTS-STARTPTS,apad", "-t", String(length), "-map_metadata", "-1",
+                       "-map_chapters", "-1", directory.appendingPathComponent("audio.m4a").path]
+            }
             // A raw intermediate can be large. Fail before decoding if even its
             // working footprint cannot fit the configured preparation budget.
             guard rawBytesPerSecond * length < Double(maximumBytes) * 0.8 else {
@@ -1537,17 +1547,20 @@ public struct MediaPreparer: Sendable {
                 seconds: processSeconds, noiseReduction: noiseReduction, monitor: monitor)
             return video
         }
-        @Sendable func muxArguments(video: URL, start: Double, length: Double, complete: Bool) throws -> [String] {
-            var arguments = ["-v", "error", "-nostdin", "-n", "-i", video.path, "-ss", String(start)]
-                + (try Self.inputArguments(url: source.url, headers: source.headers, hls: hlsInput))
-            if let audio = source.audio {
-                arguments += ["-ss", String(start)] + (try Self.inputArguments(url: audio.url, headers: audio.headers, hls: hlsInput))
+        func completeMuxArguments(video: URL) throws -> [String] {
+            var arguments = ["-v", "error", "-nostdin", "-n", "-i", video.path]
+            if source.audio == nil || !subtitles.isEmpty {
+                arguments += try Self.inputArguments(url: source.url, headers: source.headers, hls: hlsInput)
             }
-            arguments += ["-map", "0:v:0", "-map", "\(source.audio == nil ? 1 : 2):\(plan.audio.index)", "-c:v", "copy"]
+            if let audio = source.audio {
+                arguments += try Self.inputArguments(url: audio.url, headers: audio.headers, hls: hlsInput)
+            }
+            let audioInput = source.audio != nil && !subtitles.isEmpty ? 2 : 1
+            arguments += ["-map", "0:v:0", "-map", "\(audioInput):\(plan.audio.index)", "-c:v", "copy"]
                 + Self.audioArguments(stream: plan.audio, action: .convert)
-                + ["-af", "asetpts=PTS-STARTPTS,apad", "-t", String(length), "-map_metadata", "-1", "-map_chapters", "-1", "-dn"]
+                + ["-af", "asetpts=PTS-STARTPTS,apad", "-t", String(duration), "-map_metadata", "-1", "-map_chapters", "-1", "-dn"]
             if plan.fragmentedHLS { arguments += ["-tag:v", "hvc1"] }
-            if complete && !subtitles.isEmpty {
+            if !subtitles.isEmpty {
                 for subtitle in subtitles { arguments += ["-map", "\(subtitle.input + 1):\(subtitle.stream.index)"] }
                 arguments += ["-c:s", "mov_text"]
                 for (index, subtitle) in subtitles.enumerated() {
@@ -1571,7 +1584,11 @@ public struct MediaPreparer: Sendable {
                 let video = try await videoChunk(start: start, length: length, directory: directory)
                 defer { try? FileManager.default.removeItem(at: video) }
                 let initialization = String(format: "init%06d.mp4", index)
-                var arguments = try muxArguments(video: video, start: start, length: length, complete: false)
+                let audio = directory.appendingPathComponent("audio.m4a")
+                defer { try? FileManager.default.removeItem(at: audio) }
+                var arguments = ["-v", "error", "-nostdin", "-n", "-i", video.path, "-i", audio.path,
+                                 "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-t", String(length), "-map_metadata", "-1"]
+                if plan.fragmentedHLS { arguments += ["-tag:v", "hvc1"] }
                 arguments += ["-f", "hls", "-hls_segment_type", plan.fragmentedHLS ? "fmp4" : "mpegts",
                     "-hls_time", "86400", "-hls_playlist_type", "vod", "-hls_flags", "temp_file",
                     "-start_number", String(index), "-hls_segment_filename",
@@ -1616,8 +1633,7 @@ public struct MediaPreparer: Sendable {
             timeout: timeout, outputLimit: 4096, monitor: monitor)
         for index in entries.indices { try FileManager.default.removeItem(at: scratch.appendingPathComponent(String(format: "part%06d.mp4", index))) }
         let output = workspace.directory.appendingPathComponent("media.mp4")
-        _ = try await HelperProcess.run(executable: ffmpeg, arguments: try muxArguments(video: video, start: 0,
-            length: duration, complete: true) + ["-movflags", "+faststart", output.path],
+        _ = try await HelperProcess.run(executable: ffmpeg, arguments: try completeMuxArguments(video: video) + ["-movflags", "+faststart", output.path],
             timeout: timeout, outputLimit: 4096, monitor: monitor)
         try FileManager.default.removeItem(at: scratch)
         let verified = try await probe(output, headers: [:], executable: ffprobe, local: true)
