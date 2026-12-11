@@ -843,6 +843,16 @@ public enum PlaybackPolicy {
         return SeekRange.merged(snapshot.preparedRanges ?? snapshot.diagnostics?.bufferedRanges ?? [], within: bounds)
     }
 
+    public static func bufferingLabel(_ snapshot: PlaybackSnapshot) -> String {
+        guard let position = snapshot.position, position.isFinite,
+              let range = readyRanges(snapshot).first(where: { $0.start <= position && position < $0.end }),
+              let seconds = Int(exactly: (range.end - position).rounded(.down)), seconds > 0 else {
+            return "Buffering…"
+        }
+        let kind = snapshot.preparedRanges == nil ? "buffered" : "prepared"
+        return "Buffering · \(seconds)s \(kind)"
+    }
+
     public static func stateLabel(_ snapshot: PlaybackSnapshot) -> String {
         switch snapshot.state {
         case .idle: "Ready for your next video"
@@ -856,7 +866,7 @@ public enum PlaybackPolicy {
         case .connecting: "Connecting to AirPlay…"
         case .awaitingReceiver: "Ready to connect"
         case .ready: "Ready to play"
-        case .buffering: "Buffering…"
+        case .buffering: bufferingLabel(snapshot)
         case .playing: "Playing on AirPlay"
         case .paused: "Paused"
         case .ended: "Video ended"

@@ -113,6 +113,10 @@ let tests: [(String, () throws -> Void)] = [
                                    SeekRange(start: .nan, end: 20)]
         try check(PlaybackPolicy.readyRanges(snapshot) == [SeekRange(start: 0, end: 12),
                   SeekRange(start: 60, end: 72), SeekRange(start: 110, end: 120)], "Ready ranges lost gaps or timeline clipping")
+        snapshot.position = 5.5
+        try check(PlaybackPolicy.bufferingLabel(snapshot) == "Buffering · 6s prepared", "Buffer estimate counted beyond a gap")
+        snapshot.position = 24
+        try check(PlaybackPolicy.bufferingLabel(snapshot) == "Buffering…", "Distant cache was counted as playable")
         snapshot.preparedRanges?.removeLast()
         let data = try JSONEncoder().encode(snapshot)
         let decoded = try JSONDecoder().decode(PlaybackSnapshot.self, from: data)

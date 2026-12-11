@@ -198,6 +198,10 @@ struct ControllerView: View {
     }
     private var playbackDetail: String {
         var parts: [String] = []
+        if status.preparationInProgress == true, let speed = status.preparationSpeed,
+           speed.isFinite, speed > 0, speed < 1000 {
+            parts.append(String(format: "Preparing %.2f×", speed))
+        }
         if let path = status.playbackPath { parts.append(path.label) }
         if let quality = status.quality {
             parts.append(quality)
@@ -206,7 +210,10 @@ struct ControllerView: View {
     }
     private var playbackDetailHelp: String {
         if status.preparationInProgress == true {
-            return "This Mac is preparing more video. Playback can continue."
+            if let speed = status.preparationSpeed, speed > 0, speed < 1 {
+                return "Preparation is slower than playback. If buffering continues, try a lower resolution or turn off enhancement."
+            }
+            return "This Mac is preparing more video."
         }
         if let activeEnhancement {
             return "\(activeEnhancement.label): prepared on this Mac. Changing it resumes at the current position. 4K needs a compatible receiver."
@@ -302,7 +309,7 @@ struct ControllerView: View {
         case .connecting: return "Connecting…"
         case .awaitingReceiver: return "Ready for AirPlay"
         case .ready: return "Ready"
-        case .buffering: return "Buffering…"
+        case .buffering: return PlaybackPolicy.bufferingLabel(status)
         case .playing: return "Playing"
         case .paused: return "Paused"
         case .ended: return "Finished"
