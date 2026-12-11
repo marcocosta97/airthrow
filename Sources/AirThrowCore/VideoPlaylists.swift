@@ -33,8 +33,8 @@ public final class VideoPlaylistStore {
 
     public init(defaults: UserDefaults? = .standard) {
         self.defaults = defaults
-        guard let data = defaults?.data(forKey: Self.key) else { return }
-        guard data.count <= 1_048_576 else { isReadOnly = true; return }
+        guard let stored = defaults?.object(forKey: Self.key) else { return }
+        guard let data = stored as? Data, data.count <= 1_048_576 else { isReadOnly = true; return }
         // Accept unwrapped v0 data; write the versioned document only after an edit.
         if let document = try? JSONDecoder().decode(Document.self, from: data) {
             guard document.version == 1 else { isReadOnly = true; return }

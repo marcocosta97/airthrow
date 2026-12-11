@@ -136,7 +136,13 @@ struct VideoPlaylistChecks {
         precondition(original.entries.count == 101)
         let validPlaylistData = defaults.data(forKey: "videoPlaylists.v1")!
         let originalSecrets = credentials.sources
-        for unreadable in [Data("{\"version\":99,\"playlists\":[]}".utf8), Data("broken".utf8), Data(repeating: 0, count: 1_048_577)] {
+        let unreadableValues: [NSObject] = [
+            Data("{\"version\":99,\"playlists\":[]}".utf8) as NSData,
+            Data("broken".utf8) as NSData,
+            Data(repeating: 0, count: 1_048_577) as NSData,
+            "wrong property-list type" as NSString
+        ]
+        for unreadable in unreadableValues {
             defaults.set(unreadable, forKey: "videoPlaylists.v1")
             let beforeUnreadableHistoryData = defaults.data(forKey: "mediaHistory.v1")!
             let unreadablePlaylists = VideoPlaylistStore(defaults: defaults)
@@ -148,7 +154,7 @@ struct VideoPlaylistChecks {
             preserved.remove(oldID); preserved.clear(); preserved.clearIncludingPinned()
             precondition(!preserved.updatePlayback(oldID, position: 50, duration: 100))
             precondition(defaults.data(forKey: "mediaHistory.v1") == beforeUnreadableHistoryData)
-            precondition(credentials.sources == originalSecrets && defaults.data(forKey: "videoPlaylists.v1") == unreadable)
+            precondition(credentials.sources == originalSecrets && (defaults.object(forKey: "videoPlaylists.v1") as? NSObject) == unreadable)
             defaults.set(validPlaylistData, forKey: "videoPlaylists.v1")
             let restoredPlaylists = VideoPlaylistStore(defaults: defaults)
             let restored = MediaHistoryStore(defaults: defaults, credentials: credentials, retainedEntryIDs: restoredPlaylists.retainedHistoryIDs)
