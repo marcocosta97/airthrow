@@ -19,6 +19,12 @@ let tests: [(String, () throws -> Void)] = [
         for candidates in [[file, hls, remux], [remux, hls, file], [hls, file, remux]] {
             try check(MediaSelector.select(candidates).url == hls.source.url, "Provider order changed native selection")
         }
+        let fixed = MediaCandidate(source: file.source, height: 720, frameRate: 30)
+        let adaptive = MediaCandidate(source: hls.source, height: 720, frameRate: 30)
+        try check(MediaSelector.enhancementInput(for: hls.source, in: [fixed, adaptive]).url == file.source.url,
+                  "Equivalent progressive input missed for enhancement")
+        try check(MediaSelector.enhancementInput(for: hls.source, in: [file, adaptive]).url == hls.source.url,
+                  "Automatic enhancement guessed an unknown frame rate")
         let highFile = MediaCandidate(source: file.source, height: 1080)
         try check(MediaSelector.select([hls, highFile]).url == file.source.url, "HLS overrode higher native quality")
         try check(MediaSelector.select([remux, file]).playbackPath == .direct, "Default unexpectedly prepared higher quality")

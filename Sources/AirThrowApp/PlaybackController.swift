@@ -1483,7 +1483,7 @@ final class PlaybackController: ObservableObject {
             throw AppFailure(.unsupportedOperation, "This source is above 1080p. Choose 4K to avoid downscaling.")
         }
         let pinnedSourceID = sourceChoice == nil
-            ? selectedSource.flatMap { Self.candidate(presenting: $0, in: sourceCandidates) }?.id : nil
+            ? loadPreferences?.pinnedSourceID ?? selectedSource.flatMap { Self.candidate(presenting: $0, in: sourceCandidates) }?.id : nil
         // A direct input is already the presentation being enhanced. Reuse its
         // unmodified plan rather than rediscovering it and pinning an identity
         // whose probe/extractor metadata may change. Website pages still resolve
@@ -1799,8 +1799,9 @@ final class PlaybackController: ObservableObject {
                                                       sourceID: sourceChoice ?? preferences.pinnedSourceID,
                                                       preferQuality: preferences.preferQuality)
                 }
-                // An explicit enhancement prepares this item's video on the Mac;
-                // the source choice above is preserved and only the plan changes.
+                if sourceChoice == nil, preferences.enhancement != .original, fallback == nil, let self {
+                    source = MediaSelector.enhancementInput(for: source, in: self.sourceCandidates)
+                }
                 guard let self, !Task.isCancelled, self.generation == id else { return }
                 if self.loadingLiveChannel { source = source.withLivePresentation() }
                 var appliedEnhancement = preferences.enhancement

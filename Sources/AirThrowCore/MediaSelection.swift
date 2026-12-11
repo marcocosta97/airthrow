@@ -148,6 +148,22 @@ public enum MediaSelector {
         return best.source.withConversionPolicy(policy)
     }
 
+    /// For automatic enhancement, a matching progressive input avoids repeated
+    /// playlist seeks. Keep adaptive sources with alternate audio intact.
+    public static func enhancementInput(for selected: ResolvedSource, in candidates: [MediaCandidate]) -> ResolvedSource {
+        guard selected.delivery == .hls, selected.hlsVariant == nil, !selected.isLive,
+              selected.hlsAudioOptions.isEmpty, selected.audio == nil,
+              let current = candidates.first(where: { $0.presents(selected) }),
+              let height = current.height, let rate = current.frameRate else { return selected }
+        let file = candidates.filter {
+            $0.source.delivery == .file && !$0.source.isLive && $0.source.playbackPath == .direct
+                && $0.unavailableReason(for: selected.conversionPolicy) == nil
+                && $0.height == height && $0.frameRate == rate && $0.audioDescription == current.audioDescription
+                && ($0.bitrate ?? 0) >= (current.bitrate ?? 0)
+        }.max { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) }
+        return file?.source.withConversionPolicy(selected.conversionPolicy) ?? selected
+    }
+
     /// Lower processing tiers win first; quality, HLS adaptation and bitrate
     /// break ties within a tier. Returns true when `left` ranks below `right`.
     /// With `preferQuality`, known resolution and frame rate win before the
