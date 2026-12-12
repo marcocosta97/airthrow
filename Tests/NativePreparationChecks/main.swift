@@ -196,7 +196,12 @@ import Foundation
                 if name.hasPrefix("cleanup") || name == "ai" {
                     let stats = prepared.nativeProcessingDiagnostics!
                     try check(stats.frames > 0 && stats.hardwareDecodedFrames == stats.frames, "Hardware decoder was bypassed")
-                    try check(stats.prefetchedClipsDuringProcessing > 0, "Input fetch did not overlap native processing")
+                    // Rolling requests above are paused. Only complete exports can speculate without playback.
+                    if cached {
+                        try check(stats.prefetchedClipsDuringProcessing == 0, "Paused preparation fetched speculative input")
+                    } else {
+                        try check(stats.prefetchedClipsDuringProcessing > 0, "Input fetch did not overlap native processing")
+                    }
                     if name.hasPrefix("cleanup") { try check(stats.metalPasses > 0, "Cleanup did not execute Metal kernels") }
                     print("METRICS \(label) \(String(decoding: try JSONEncoder().encode(stats), as: UTF8.self)) elapsed=\(Date().timeIntervalSince(began))")
                 }

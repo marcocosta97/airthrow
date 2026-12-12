@@ -233,6 +233,22 @@ struct CacheChecks {
         try check(producer.started.count == pausedAttempts && producer.active == 0,
                   "Paused cache continued speculative production")
         try check(!cache.canOverlap(51), "A paused cache scheduled another GPU clip")
+        let reads = CacheProducer()
+        let compressed = NativeInputPrefetch(duration: 600, cached: true) { index, _, _ in
+            let directory = workspace.directory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            _ = try await reads.produce(index, directory: directory)
+            return NativeInputClip(directory.appendingPathComponent("input.mp4"))
+        }
+        let encoded = NativeInputPrefetch(duration: 600, cached: true, upstream: compressed) { index, _, _ in
+            try await compressed.take(index: index)
+        }
+        encoded.outputCache = cache
+        _ = try await encoded.take(index: 49)
+        try await Task.sleep(for: .milliseconds(100))
+        try check(reads.started == [49] && compressed.outputCache === cache, "Paused input prefetched a compressed clip")
+        encoded.stop()
+        await encoded.wait()
         cache.updatePosition(300, playing: true)
         try check(cache.canOverlap(51) && !cache.canOverlap(99), "GPU work ignored the active playback horizon")
         try await waitUntil("Resume did not refill at the new position", { producer.started.contains(50) })

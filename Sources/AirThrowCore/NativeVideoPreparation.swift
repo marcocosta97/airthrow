@@ -58,7 +58,9 @@ final class NativeInputPrefetch: @unchecked Sendable {
     private let fetch: Fetch
     private let upstream: NativeInputPrefetch?
     private let cached: Bool
-    @MainActor weak var outputCache: CachedHLS?
+    @MainActor weak var outputCache: CachedHLS? {
+        didSet { upstream?.outputCache = outputCache }
+    }
     private var speculative = false
     private var pending: (index: Int, id: UUID, task: Task<NativeInputClip, Error>)?
     private var draining: [UUID: Task<NativeInputClip, Error>] = [:]
@@ -90,7 +92,7 @@ final class NativeInputPrefetch: @unchecked Sendable {
     @MainActor private func schedule(after index: Int) throws {
         let next = index + 1
         guard duration - Double(next) * 6 >= 0.25 else { return }
-        if upstream != nil, cached, outputCache?.canOverlap(next) != true { return }
+        if cached, outputCache?.canOverlap(next) != true { return }
         _ = try job(next, ahead: true)
     }
 
