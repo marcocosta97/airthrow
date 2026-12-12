@@ -106,6 +106,10 @@ struct SystemPlaybackChecks {
         try check(controller.performRemoteSkip(interval: 0.5, forward: true) == .success, "Playing skip failed")
         try await wait { controller.refresh(); return controller.pendingSeek == nil }
         try check(player.rate == 1, "Remote skip lost play intent")
+        player.pause()
+        controller.refresh()
+        try await Task.sleep(for: .milliseconds(1250))
+        try check(player.rate == 0 && controller.snapshot.state == .paused, "Play retry overrode a receiver pause")
         controller.pause()
         player.external = false
         controller.refresh()

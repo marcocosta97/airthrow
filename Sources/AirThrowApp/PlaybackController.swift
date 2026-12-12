@@ -2971,7 +2971,6 @@ final class PlaybackController: ObservableObject {
         replacementPlayTask = Task { [weak self] in
             let clock = ContinuousClock()
             let deadline = clock.now.advanced(by: .seconds(30))
-            var playingSince: ContinuousClock.Instant?
             var retryAt = clock.now.advanced(by: .seconds(1))
             defer {
                 if let self, self.generation == id { self.replacementPlayTask = nil }
@@ -2981,20 +2980,15 @@ final class PlaybackController: ObservableObject {
                 guard let self, self.generation == id, self.playWhenReady,
                       self.failure == nil else { return }
                 if self.playbackOutputAvailable, self.player.timeControlStatus == .playing {
-                    if let since = playingSince, since.duration(to: clock.now) >= .seconds(1) {
-                        self.playWhenReady = false
-                        self.refresh()
-                        return
-                    }
-                    if playingSince == nil { playingSince = clock.now }
-                } else {
-                    playingSince = nil
-                    if self.playbackOutputAvailable, self.player.timeControlStatus == .paused,
-                       clock.now >= retryAt {
-                        self.player.isMuted = false
-                        self.player.play()
-                        retryAt = clock.now.advanced(by: .seconds(1))
-                    }
+                    self.playWhenReady = false
+                    self.refresh()
+                    return
+                }
+                if self.playbackOutputAvailable, self.player.timeControlStatus == .paused,
+                   clock.now >= retryAt {
+                    self.player.isMuted = false
+                    self.player.play()
+                    retryAt = clock.now.advanced(by: .seconds(1))
                 }
                 self.refresh()
             }
@@ -3365,6 +3359,9 @@ final class PlaybackController: ObservableObject {
                 playbackRequested = true
             } else if observedPlaying, player.timeControlStatus == .paused, player.rate == 0 {
                 observedPlaying = false
+                playWhenReady = false
+                replacementPlayTask?.cancel()
+                replacementPlayTask = nil
                 playbackRequested = false
                 liveFollowRequested = false
                 item?.automaticallyPreservesTimeOffsetFromLive = false
