@@ -841,7 +841,7 @@ final class PlaybackController: ObservableObject {
     /// For operations that can write or delete Keychain credentials.
     private func publishHistoryChange() {
         history = historyStore.entries
-        if let error = historyStore.credentialError { notice = error }
+        if let error = historyStore.storageError { notice = error }
     }
 
     func connectXtream(_ source: URL, historyEntryID: UUID? = nil, reportInSheet: Bool = false,
@@ -978,7 +978,7 @@ final class PlaybackController: ObservableObject {
             try Task.checkCancellation()
             guard let id = historyStore.record(source, title: name, kind: .xtream, replacing: draft.existingID,
                                                rememberCredentials: storage == .keychain) else {
-                throw AppFailure(.invalidRequest, historyStore.credentialError ?? "Could not save this source.")
+                throw AppFailure(.invalidRequest, historyStore.storageError ?? "Could not save this source.")
             }
             publishHistoryChange()
             xtreamLibrary?.cancelLoading()
@@ -990,7 +990,7 @@ final class PlaybackController: ObservableObject {
             try Task.checkCancellation()
             guard let id = historyStore.record(source, title: name, kind: .iptv, replacing: draft.existingID,
                                                rememberCredentials: storage == .keychain) else {
-                throw AppFailure(.invalidRequest, historyStore.credentialError ?? "Could not save this source.")
+                throw AppFailure(.invalidRequest, historyStore.storageError ?? "Could not save this source.")
             }
             publishHistoryChange()
             let entry = IPTVLibraryPlaylist(id: draft.libraryID ?? UUID(), source: source, title: name, catalog: catalog, historyEntryID: id)

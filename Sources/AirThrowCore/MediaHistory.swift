@@ -51,7 +51,7 @@ public final class MediaHistoryStore {
     private static let key = "mediaHistory.v1"
     private let defaults: UserDefaults?
     private let credentials: any MediaHistoryCredentials
-    public private(set) var credentialError: String?
+    public private(set) var storageError: String?
     private var sessionOnlyReferences: Set<String> = []
     private var resolvedSources: [String: URL] = [:]
     private var retainedEntryIDs: Set<UUID>
@@ -105,7 +105,7 @@ public final class MediaHistoryStore {
     public func record(_ url: URL, title: String, kind: MediaHistoryEntry.Kind, preservingExistingTitle: Bool = false, replacing id: UUID? = nil, rememberCredentials: Bool? = nil, retainForPlaylist: Bool = false) -> UUID? {
         guard !isReadOnly, ((try? MediaInput.source(url.absoluteString)) != nil || Self.isShareVideo(url)),
               url.absoluteString.utf8.count <= 16_384 else { return nil }
-        credentialError = nil
+        storageError = nil
         let protected = Self.containsCredentials(url)
         let storedURL = protected ? Self.sanitized(url) : url
         // A failed redaction must not fall back to the original secret URL.
@@ -121,6 +121,22 @@ public final class MediaHistoryStore {
         }
         let shouldRemember = rememberCredentials ?? previous?.credentialReference.map { !sessionOnlyReferences.contains($0) } ?? sessionOnlyReferences.isEmpty
         let reference = protected ? (id != nil ? UUID().uuidString : (previous?.credentialReference ?? UUID().uuidString)) : nil
+        let entryID = previous?.id ?? UUID()
+        var retained = retainedEntryIDs
+        if retainForPlaylist, retained.count < VideoPlaylistStore.maximumTotalEntries { retained.insert(entryID) }
+        let proposedTitle = Self.playlistTitle(title, source: url)
+        let displayTitle = preservingExistingTitle ? (previous?.title ?? proposedTitle) : proposedTitle
+        var sorted = entries.filter { $0.id != previous?.id }
+        sorted.insert(MediaHistoryEntry(id: entryID, url: storedURL, title: displayTitle,
+                                         kind: kind, openedAt: Date(), isPinned: previous?.isPinned ?? false, credentialReference: reference,
+                                         playbackPosition: previous?.playbackPosition, playbackDuration: previous?.playbackDuration), at: 0)
+        sorted.sort(by: Self.precedes)
+        let proposed = Self.trimmed(sorted, retaining: retained)
+        let keptIDs = Set(proposed.map(\.id))
+        guard keptIDs.contains(entryID) else {
+            storageError = "History is full. Unpin or remove an item to save new entries."
+            return nil
+        }
         if let reference {
             do {
                 if shouldRemember {
@@ -133,24 +149,15 @@ public final class MediaHistoryStore {
                 }
                 resolvedSources[reference] = url
             }
-            catch let error as MediaHistoryCredentialFailure { credentialError = error.message; return nil }
-            catch { credentialError = MediaHistoryCredentialFailure.unavailable.message; return nil }
+            catch let error as MediaHistoryCredentialFailure { storageError = error.message; return nil }
+            catch { storageError = MediaHistoryCredentialFailure.unavailable.message; return nil }
         }
-        let id = previous?.id ?? UUID()
-        if retainForPlaylist, retainedEntryIDs.count < VideoPlaylistStore.maximumTotalEntries { retainedEntryIDs.insert(id) }
-        let proposedTitle = Self.playlistTitle(title, source: url)
-        let displayTitle = preservingExistingTitle ? (previous?.title ?? proposedTitle) : proposedTitle
-        entries.removeAll { $0.id == previous?.id }
-        entries.insert(MediaHistoryEntry(id: id, url: storedURL, title: displayTitle,
-                                         kind: kind, openedAt: Date(), isPinned: previous?.isPinned ?? false, credentialReference: reference,
-                                         playbackPosition: previous?.playbackPosition, playbackDuration: previous?.playbackDuration), at: 0)
-        let sorted = entries.sorted(by: Self.precedes)
-        entries = Self.trimmed(sorted, retaining: retainedEntryIDs)
-        let keptIDs = Set(entries.map(\.id))
+        retainedEntryIDs = retained
+        entries = proposed
         deleteCredentials(for: sorted.filter { !keptIDs.contains($0.id) })
         if let previous, previous.credentialReference != reference { deleteCredentials(for: [previous]) }
         persist()
-        return id
+        return entryID
     }
 
     public static func playlistTitle(_ title: String, source: URL) -> String {
@@ -176,7 +183,7 @@ public final class MediaHistoryStore {
             let saved = try videos.map { video in
                 guard let id = record(video.url, title: video.title, kind: .video, retainForPlaylist: true),
                       let entry = entries.first(where: { $0.id == id }) else {
-                    throw AppFailure(.invalidRequest, credentialError ?? "A queued video could not be saved.")
+                    throw AppFailure(.invalidRequest, storageError ?? "A queued video could not be saved.")
                 }
                 return entry
             }
@@ -191,7 +198,7 @@ public final class MediaHistoryStore {
             retainedEntryIDs = previousRetained
             for reference in newReferences where !sessionOnlyReferences.contains(reference) {
                 do { try credentials.remove(reference: reference) }
-                catch { credentialError = "Could not remove saved credentials from Keychain." }
+                catch { storageError = "Could not remove saved credentials from Keychain." }
             }
             sessionOnlyReferences = previousSessionOnly
             resolvedSources = previousSources
@@ -259,7 +266,7 @@ public final class MediaHistoryStore {
 
     public func remove(_ id: UUID) {
         guard !isReadOnly else { return }
-        credentialError = nil
+        storageError = nil
         let removed = entries.filter { $0.id == id }
         entries.removeAll { $0.id == id }; deleteCredentials(for: removed); persist()
     }
@@ -272,13 +279,13 @@ public final class MediaHistoryStore {
     }
     public func clear() {
         guard !isReadOnly else { return }
-        credentialError = nil
+        storageError = nil
         let removed = entries.filter { !$0.isPinned }
         entries.removeAll { !$0.isPinned }; deleteCredentials(for: removed); persist()
     }
     public func clearIncludingPinned() {
         guard !isReadOnly else { return }
-        credentialError = nil
+        storageError = nil
         let removed = entries; entries = []; deleteCredentials(for: removed); persist()
     }
     private func deleteCredentials(for removed: [MediaHistoryEntry]) {
@@ -287,7 +294,7 @@ public final class MediaHistoryStore {
             resolvedSources[reference] = nil
             if sessionOnlyReferences.remove(reference) != nil { continue }
             do { try credentials.remove(reference: reference) }
-            catch { credentialError = "Could not remove saved credentials from Keychain." }
+            catch { storageError = "Could not remove saved credentials from Keychain." }
         }
     }
     public func retainPlaylistEntries(_ ids: Set<UUID>?) {

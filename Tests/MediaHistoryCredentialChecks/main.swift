@@ -155,6 +155,21 @@ private struct Failure: Error { let message: String }
         let replacementID = sessionStore.record(replacement, title: "Edited", kind: .xtream, replacing: sessionID, rememberCredentials: true)
         try check(replacementID == sessionID && sessionStore.entries.count == 1 && sessionBackend.writes == 1,
                   "Editing keeps source identity and applies the explicit retention choice")
+        let quotaBackend = CountingCredentials()
+        let full = MediaHistoryStore(defaults: nil, credentials: quotaBackend)
+        for index in 0..<MediaHistoryStore.maximumEntries {
+            let entry = full.record(URL(string: "https://fixture.invalid/\(index).mp4")!, title: "Pinned", kind: .video)!
+            full.togglePin(entry)
+        }
+        let pinned = full.entries
+        try check(full.record(url, title: "Overflow", kind: .video) == nil && full.storageError != nil
+                  && full.entries == pinned && quotaBackend.writes == 0, "Full pinned history rejects an unsavable ID before writing")
+        let held = try full.recordPlaylistVideos([(URL(string: "https://fixture.invalid/saved.mp4")!, "Saved")])
+        try check(held.count == 1 && full.entries.count == pinned.count + 1, "Playlist retention has its own quota")
+        full.togglePin(pinned[0].id)
+        let newID = full.record(url, title: "New", kind: .video)
+        try check(newID != nil && full.entries.contains { $0.id == newID } && full.storageError == nil
+                  && quotaBackend.writes == 1, "Unpinning a single item frees a slot for a durable entry")
         let counting = CountingCredentials()
         let recent = MediaHistoryStore(defaults: nil, credentials: counting)
         recent.record(url, title: "Account one", kind: .xtream)
@@ -210,7 +225,7 @@ private struct Failure: Error { let message: String }
         try check(discarded.entries.isEmpty && defaults.data(forKey: "mediaHistory.v1") == nil, "Legacy plaintext including pins is discarded without migration")
         let unavailable = MediaHistoryStore(defaults: defaults, credentials: UnavailableCredentials())
         unavailable.record(url, title: "Unavailable", kind: .xtream)
-        try check(unavailable.entries.isEmpty && unavailable.credentialError != nil && defaults.data(forKey: "mediaHistory.v1") == nil, "Keychain failure never falls back to plaintext")
+        try check(unavailable.entries.isEmpty && unavailable.storageError != nil && defaults.data(forKey: "mediaHistory.v1") == nil, "Keychain failure never falls back to plaintext")
         store.clearIncludingPinned()
         store.record(url, title: "Evicted", kind: .xtream)
         let evicted = store.entries[0].credentialReference!
