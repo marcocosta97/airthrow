@@ -2594,6 +2594,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func pause() {
+        heldSeek?.cancel()
         cancelEnhancement()
         if waitingScreen.isActive { stop(); return }
         liveFollowRequested = false
@@ -3075,6 +3076,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private func resetItem(keepPlayerItem: Bool = false, preserveQueue: Bool = false) {
+        heldSeek?.cancel()
         cancelUpcoming()
         player.defaultRate = 1
         checkpointHistory(force: true)
@@ -3405,6 +3407,7 @@ final class PlaybackController: ObservableObject {
             }
         }
         if wasExternal && !external {
+            heldSeek?.cancel()
             playbackRequested = false
             player.isMuted = true
             player.pause()
@@ -3865,6 +3868,13 @@ final class PlaybackController: ObservableObject {
         register(center.stopCommand, command: .stop)
         register(center.previousTrackCommand, command: .previous)
         register(center.nextTrackCommand, command: .next)
+        for (command, forward) in [(center.seekForwardCommand, true), (center.seekBackwardCommand, false)] {
+            let target = command.addTarget { [weak self] event in
+                guard let type = (event as? MPSeekCommandEvent)?.type else { return .commandFailed }
+                return Self.onMain { self?.remoteSeek(type, forward: forward) ?? .commandFailed }
+            }
+            remoteTargets.append((command, target))
+        }
         for (command, forward) in [(center.skipForwardCommand, true), (center.skipBackwardCommand, false)] {
             command.preferredIntervals = [10]
             let target = command.addTarget { [weak self] event in
@@ -3915,6 +3925,23 @@ final class PlaybackController: ObservableObject {
         player.defaultRate = rate
         if player.rate != 0 { player.rate = rate }
         updateNowPlaying()
+        return .success
+    }
+
+    private var heldSeek: Task<Void, Never>?
+
+    func remoteSeek(_ type: MPSeekCommandEventType, forward: Bool) -> MPRemoteCommandHandlerStatus {
+        heldSeek?.cancel()
+        guard type == .beginSeeking else { return .success }
+        guard performRemoteSkip(interval: 5, forward: forward) == .success else { return .commandFailed }
+        heldSeek = Task { [weak self] in
+            // Bound the gesture if a receiver drops the end event.
+            for _ in 0..<29 {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let self, !Task.isCancelled, self.playbackOutputAvailable, !self.ended else { return }
+                if self.pendingSeek == nil, self.performRemoteSkip(interval: 5, forward: forward) != .success { return }
+            }
+        }
         return .success
     }
 
@@ -4004,6 +4031,8 @@ final class PlaybackController: ObservableObject {
         center.changePlaybackPositionCommand.isEnabled = center.playCommand.isEnabled && !snapshot.seekableRanges.isEmpty
         center.skipForwardCommand.isEnabled = center.playCommand.isEnabled && PlaybackPolicy.canSeek(snapshot)
         center.skipBackwardCommand.isEnabled = center.skipForwardCommand.isEnabled
+        center.seekForwardCommand.isEnabled = center.skipForwardCommand.isEnabled
+        center.seekBackwardCommand.isEnabled = center.skipForwardCommand.isEnabled
         let canSelectLanguage = hasItem && !loadInProgress && !probing && !probeRestoring
             && mediaItem?.status == .readyToPlay
         center.enableLanguageOptionCommand.isEnabled = canSelectLanguage && mediaItem.map {

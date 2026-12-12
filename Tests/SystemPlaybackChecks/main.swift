@@ -122,6 +122,10 @@ struct SystemPlaybackChecks {
         try check(controller.nowPlayingRate == 0, "Now Playing clock advanced during a seek")
         try await wait { controller.refresh(); return controller.pendingSeek == nil }
         controller.pause()
+        try check(controller.remoteSeek(.beginSeeking, forward: true) == .success
+                  && controller.remoteSeek(.endSeeking, forward: true) == .success, "Held seek rejected")
+        try await wait { controller.refresh(); return controller.pendingSeek == nil }
+        try check(abs(player.currentTime().seconds - 6) < 0.1 && player.rate == 0, "Held seek lost pause")
         player.external = false
         controller.refresh()
         try check(controller.performRemoteSkip(interval: 1, forward: true) == .commandFailed, "Skip bypassed route requirements")
