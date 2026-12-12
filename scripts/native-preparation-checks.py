@@ -49,7 +49,7 @@ def main():
     for name in ['heartbeat-native.mp4', 'heartbeat-normalized.mp4', 'heartbeat-temporal.mp4']:
         (folder / name).unlink(missing_ok=True)
     run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=30',
-         '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '18',
+         '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '30',
          # One AAC frame of clock shift at a cut exposes repeated edit-list pictures.
          '-vf', r'settb=1/90000,setpts=PTS+gte(T\,6)*1920,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
          '-fps_mode', 'passthrough', '-enc_time_base:v', '1:90000',
@@ -115,7 +115,7 @@ def main():
         if sum(r['name'] == 'master.m3u8' for r in observed) != 1: raise RuntimeError('Duplicate HLS discovery')
         if sum(r['name'] == 'refresh.ts' for r in observed) != 3: raise RuntimeError('VOD reuse or live invalidation failed')
         # Two independent preparations, plus one transport sample during discovery.
-        for i in range(9):
+        for i in range(15):
             count = sum(r['name'] == f'timeline{i}.ts' for r in observed)
             if count != (3 if i == 0 else 2): raise RuntimeError(f'Unexpected VOD segment reads for {i}: {count}')
         streamed = [(r['start'], r['end']) for r in observed if r['name'] == 'uncached.bin' and r['end'] > 65535 and r['end'] > r['start']]
@@ -132,7 +132,7 @@ def main():
             index = int(file.stem.rsplit('-', 1)[1]) if file.suffix == '.ts' else None
             count = int(video['nb_read_frames'])
             expected = 180 if index == 0 else 15 if index == 1 else 195
-            if file.name.startswith('timeline-'): expected = 540 if index is None else 180
+            if file.name.startswith('timeline-'): expected = 900 if index is None else 180
             if count != expected: raise RuntimeError(f'Frame loss/duplication {file.name}: {count} vs {expected}')
             if index is not None:
                 # MPEG-TS stream duration can omit the last group of AAC packets.
@@ -172,9 +172,9 @@ def main():
             if label == 'cleanup':
                 original = thumbnails(folder / 'timeline.m3u8')
                 converted = thumbnails(folder / 'timeline-remote-complete.mp4')
-                rolling = [frame for i in range(3) for frame in thumbnails(folder / f'timeline-remote-cached-{i}.ts')]
-                assert len(original) == len(converted) == len(rolling) == 540
-                for i in [179, 180, 181, 359, 360, 361, 538]:
+                rolling = [frame for i in range(5) for frame in thumbnails(folder / f'timeline-remote-cached-{i}.ts')]
+                assert len(original) == len(converted) == len(rolling) == 900
+                for i in [179, 180, 181, 359, 360, 361, 539, 540, 541, 719, 720, 721, 898]:
                     for pictures in (converted, rolling):
                         errors = [sum(abs(x-y) for x,y in zip(pictures[i], original[j])) for j in range(i-1, i+2)]
                         if errors[1] >= min(errors[0], errors[2]): raise RuntimeError(f'HLS picture shifted at {i}')

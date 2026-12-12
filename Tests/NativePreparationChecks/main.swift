@@ -176,9 +176,12 @@ import Foundation
                 let label = "\(name)-\(remote ? "remote" : "local")-\(cached ? "cached" : "complete")"
                 if cached {
                     if name == "timeline" {
-                        try check(prepared.nativeProcessingDiagnostics?.frames == 180, "HLS waited for the entire movie")
-                        try await prepared.prepareSeek(at: 12)
-                        try check(prepared.readyRanges?.count == 2, "Distant HLS seek prepared intervening media")
+                        let frames = prepared.nativeProcessingDiagnostics?.frames ?? 0
+                        try check([180, 360, 540].contains(frames), "HLS startup exceeded the adaptive window")
+                        try await prepared.prepareSeek(at: 24)
+                        let ranges = prepared.readyRanges ?? []
+                        try check(ranges.count == 2 && ranges[0].end == Double(frames) / 30 && ranges[1].start == 24,
+                                  "Distant HLS seek prepared intervening media")
                     }
                     let (manifest, _) = try await get(prepared.url)
                     let names = String(decoding: manifest, as: UTF8.self).split(separator: "\n").filter { !$0.hasPrefix("#") }
