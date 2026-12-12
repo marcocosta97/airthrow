@@ -178,7 +178,7 @@ def main():
                     for pictures in (converted, rolling):
                         errors = [sum(abs(x-y) for x,y in zip(pictures[i], original[j])) for j in range(i-1, i+2)]
                         if errors[1] >= min(errors[0], errors[2]): raise RuntimeError(f'HLS picture shifted at {i}')
-                print('PASS HLS AI multi-cut picture alignment')
+                print('PASS native HLS multi-cut picture alignment')
             source = thumbnails(folder / (label + '.mp4'))
             output = thumbnails(folder / (label + '-local-complete.mp4'))
             for index in [178, 179, 180, 181]:

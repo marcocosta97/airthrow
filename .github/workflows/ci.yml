@@ -120,23 +120,22 @@ jobs:
         id: build
         run: swift build --disable-sandbox
 
-      - name: Probe Metal and VideoToolbox session
+      - name: Process a synthetic VideoToolbox frame
         id: probe
         run: |
-          swift -e 'import Metal
-          import VideoToolbox
-          if #available(macOS 26, *), MTLCreateSystemDefaultDevice() != nil,
-             VTLowLatencySuperResolutionScalerConfiguration.isSupported {
-              let processor = VTFrameProcessor()
-              let config = VTLowLatencySuperResolutionScalerConfiguration(frameWidth: 960, frameHeight: 540, scaleFactor: 2)
-              try processor.startSession(configuration: config)
-              processor.endSession()
-              print("ready=true")
-          } else { print("ready=false") }' >> "$GITHUB_OUTPUT"
-          grep -q '^ready=true$' "$GITHUB_OUTPUT" || echo "::notice::Metal or low-latency super resolution unavailable"
+          .build/debug/NativePreparationChecks --probe-scaler > "$RUNNER_TEMP/scaler.txt"
+          cat "$RUNNER_TEMP/scaler.txt"
+          grep -Eq '^ready=(true|false)$' "$RUNNER_TEMP/scaler.txt"
+          grep -Eq '^metal=(true|false)$' "$RUNNER_TEMP/scaler.txt"
+          grep -E '^(metal|ready)=(true|false)$' "$RUNNER_TEMP/scaler.txt" >> "$GITHUB_OUTPUT"
+          if ! grep -q '^ready=true$' "$RUNNER_TEMP/scaler.txt"; then
+            echo "::warning::AI scaling unavailable on this runner. Checking native HLS with GPU cleanup instead."
+          fi
 
       - name: Native HLS preparation
-        if: steps.probe.outputs.ready == 'true'
+        if: steps.probe.outputs.metal == 'true'
+        env:
+          CI_SCALER_READY: ${{ steps.probe.outputs.ready }}
         run: python3 scripts/native-preparation-checks.py
 
       - name: AI super resolution
@@ -145,6 +144,8 @@ jobs:
 
       - name: GPU and AI subtitle delivery
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CI_SCALER_READY: ${{ steps.probe.outputs.ready }}
         run: python3 scripts/external-subtitle-checks.py --delivery-only
 
   media-suites:

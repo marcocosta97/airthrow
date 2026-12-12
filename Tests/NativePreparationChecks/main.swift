@@ -6,6 +6,8 @@ import AirThrowCore
 #endif
 #endif
 import AVFoundation
+import Metal
+import VideoToolbox
 import Foundation
 
 @main @MainActor struct NativePreparationChecks {
@@ -30,10 +32,43 @@ import Foundation
         }
     }
     #endif
+    #if DEBUG
+    // Virtual GPUs may open a session but fail the first frame. Probe without the app's pipeline.
+    @NativeVideoExecutor static func probeScaler() async throws {
+        guard #available(macOS 26, *), MTLCreateSystemDefaultDevice() != nil else {
+            print("metal=false\nready=false")
+            return
+        }
+        print("metal=true")
+        guard VTLowLatencySuperResolutionScalerConfiguration.isSupported else {
+            print("ready=false")
+            return
+        }
+        let processor = VTFrameProcessor()
+        let config = VTLowLatencySuperResolutionScalerConfiguration(frameWidth: 960, frameHeight: 540, scaleFactor: 2)
+        let input = try SuperResolutionEncoder.pool(attributes: config.sourcePixelBufferAttributes, width: 960, height: 540)
+        let output = try SuperResolutionEncoder.pool(attributes: config.destinationPixelBufferAttributes, width: 1920, height: 1080)
+        guard let source = try await VTFrameProcessorFrame(buffer: SuperResolutionEncoder.allocate(input), presentationTimeStamp: .zero),
+              let destination = try await VTFrameProcessorFrame(buffer: SuperResolutionEncoder.allocate(output), presentationTimeStamp: .zero)
+        else { throw PreparationFailure.failed }
+        try processor.startSession(configuration: config)
+        defer { processor.endSession() }
+        do {
+            try await processor.process(parameters: VTLowLatencySuperResolutionScalerParameters(sourceFrame: source, destinationFrame: destination))
+            print("ready=true")
+        } catch {
+            let failure = error as NSError
+            print("ready=false\nscaler_error=\(failure.domain) \(failure.code)")
+        }
+    }
+    #endif
     static func main() async {
         do { try await run() } catch { print("FAIL native preparation: \(error)"); exit(1) }
     }
     static func run() async throws {
+        #if DEBUG
+        if CommandLine.arguments.contains("--probe-scaler") { try await probeScaler(); return }
+        #endif
         let folder = URL(fileURLWithPath: CommandLine.arguments[1])
         let base = URL(string: CommandLine.arguments[2])!
         var environment = ProcessInfo.processInfo.environment
@@ -166,8 +201,10 @@ import Foundation
         ] {
             let ext = name == "timeline" ? "m3u8" : ["remux", "audio", "convert"].contains(name) ? "mkv" : "mp4"
             let input = remote ? base.appendingPathComponent("\(name).\(ext)") : folder.appendingPathComponent("\(name).\(ext)")
+            let gpuFallback = enhancement == .upscale1080 && environment["CI_SCALER_READY"] == "false"
+            if gpuFallback { print("CHECK \(name) using GPU cleanup and Lanczos without AI") }
             let source = ResolvedSource(url: input, needsDelivery: true, delivery: ext == "m3u8" ? .hls : .file, conversionPolicy: .allowVideo)
-                .withEnhancement(enhancement, upscaler: backend)
+                .withEnhancement(gpuFallback ? .cleanup1080 : enhancement, upscaler: gpuFallback ? .lanczos : backend)
             let began = Date()
             let prepared = try await MediaPreparer(environment: environment, preferences: PreparationPreferences(noiseReduction: name == "cleanup" && !remote && !cached ? .automatic : .gpu))
                 .prepare(source, mode: cached ? .progressiveHLS : .completeFile)

@@ -151,7 +151,9 @@ struct ExternalSubtitleChecks {
         if !CommandLine.arguments.contains("--software-only") {
             if #available(macOS 26, *), MTLCreateSystemDefaultDevice() != nil {
                 combinations.append(("native GPU", .lanczos, .gpu))
-                if let reason = SuperResolutionSupport.unavailableReason(.lowLatency) {
+                if environment["CI_SCALER_READY"] == "false" {
+                    print("SKIP AI captions: independent VideoToolbox frame probe unavailable")
+                } else if let reason = SuperResolutionSupport.unavailableReason(.lowLatency) {
                     print("SKIP AI Low Latency: \(reason)")
                 } else {
                     combinations.append(("AI Low Latency", .lowLatency, .gpu))
