@@ -21,6 +21,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install helpers
+        run: &install-helpers brew install ffmpeg yt-dlp deno
+
       - name: Show toolchain
         run: |
           sw_vers
@@ -112,7 +115,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install helpers
-        run: brew install ffmpeg yt-dlp deno
+        run: *install-helpers
 
       - name: Build
         run: swift build --disable-sandbox
