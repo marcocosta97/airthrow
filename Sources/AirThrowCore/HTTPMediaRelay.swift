@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 /// A playlist or redirect may name another host. Loopback, link-local, and
 /// private addresses are accepted only when the original source is already in
@@ -187,7 +188,11 @@ public final class HTTPMediaRelay {
     private var routes = RelayRoutes()
     // Only completed on-demand media segments are reusable. Keys, live playlists,
     // partial ranges and preview reads must go back through their own request.
-    private var vodSegments = Set<URL>()
+    private struct Manifest: Equatable {
+        let path: String
+        let digest: SHA256.Digest
+    }
+    private var vodSegments: [URL: Manifest] = [:]
     private var recentSegments: [(url: URL, range: String?, response: HTTPURLResponse, body: Data)] = []
     private let connections = HTTPMediaTransfer.Pool()
     private var streams: [UUID: HTTPRelayStream] = [:]
@@ -298,14 +303,14 @@ public final class HTTPMediaRelay {
                 finish()
             })
         streams[id] = stream
-        if method == "GET", headers["if-range"] == nil, vodSegments.contains(upstream) {
+        if method == "GET", headers["if-range"] == nil, let manifest = vodSegments[upstream] {
             let range = headers["range"]
             if let hit = recentSegments.last(where: { $0.url == upstream && $0.range == range }) {
                 stream.replay(hit.response, hit.body)
                 return stream
             }
             stream.storeSegment = { [weak self] response, body in
-                guard let self, self.vodSegments.contains(upstream) else { return }
+                guard let self, self.vodSegments[upstream] == manifest else { return }
                 self.recentSegments.removeAll { $0.url == upstream && $0.range == range }
                 self.recentSegments.append((upstream, range, response, body))
                 while self.recentSegments.count > 32 || self.recentSegments.reduce(0, { $0 + $1.body.count }) > 32 * 1024 * 1024 {
@@ -351,12 +356,21 @@ public final class HTTPMediaRelay {
             guard !line.contains("{$") else { throw HTTPLoginFailure.invalidPlaylist }
         }
         routes.replacePlaylist(at: routePath, with: Set(references))
-        if readAheadBytes > 256 * 1024, previewBudget == nil, credentials == nil,
-           lines.contains("#EXT-X-ENDLIST"), lines.contains("#EXT-X-PLAYLIST-TYPE:VOD"),
-           !lines.contains(where: { $0.hasPrefix("#EXT-X-KEY:") || $0.hasPrefix("#EXT-X-BYTERANGE:") }) {
-            for target in references where ["ts", "m4s", "aac"].contains(target.pathExtension.lowercased()) {
-                if vodSegments.count < RelayRoutes.maximum { vodSegments.insert(target) }
+        if readAheadBytes > 256 * 1024, previewBudget == nil, credentials == nil {
+            let previous = vodSegments
+            let targets = Set(references)
+            vodSegments = previous.filter { url, owner in
+                owner.path != routePath && routes.upstream(owner.path) != nil && !targets.contains(url)
             }
+            if lines.contains("#EXT-X-ENDLIST"), lines.contains("#EXT-X-PLAYLIST-TYPE:VOD"),
+               !lines.contains(where: { $0.hasPrefix("#EXT-X-KEY:") || $0.hasPrefix("#EXT-X-BYTERANGE:") }) {
+                let manifest = Manifest(path: routePath, digest: SHA256.hash(data: filtered))
+                for target in targets where ["ts", "m4s", "aac"].contains(target.pathExtension.lowercased()) {
+                    if vodSegments.count < RelayRoutes.maximum { vodSegments[target] = manifest }
+                }
+            }
+            // A URL can be reused after a playlist refresh, including while its old fetch is in flight.
+            recentSegments.removeAll { previous[$0.url] != vodSegments[$0.url] }
         }
         for line in lines {
             if line.isEmpty { output.append(""); continue }

@@ -49,6 +49,18 @@ import Foundation
             let (data, response) = try await session.data(for: request)
             return (data, response as! HTTPURLResponse)
         }
+        let refresh = try await HTTPMediaRelay.start(source: base.appendingPathComponent("refresh.m3u8"),
+            host: "127.0.0.1", readAheadBytes: 8 * 1024 * 1024)
+        for expected in ["first", "live"] {
+            let root = refresh.url!
+            let (manifest, _) = try await get(root)
+            let name = String(decoding: manifest, as: UTF8.self).split(separator: "\n").first { !$0.hasPrefix("#") }!
+            for _ in 0..<2 {
+                let (data, _) = try await get(URL(string: String(name), relativeTo: root)!)
+                try check(data == Data(expected.utf8), "Stale VOD segment after live refresh")
+            }
+        }
+        refresh.stop()
         // Coalesced overlapping readers and distant seeks share bounded range data.
         try await HLSVideoEvidence.$discovery.withValue(.init()) {
             let url = base.appendingPathComponent("master.m3u8")

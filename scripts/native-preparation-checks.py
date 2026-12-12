@@ -58,6 +58,8 @@ def main():
          '-color_primaries', 'bt709', '-c:a', 'aac', '-ac', '2', '-hls_time', '2',
          '-hls_playlist_type', 'vod', folder / 'timeline.m3u8'])
     (folder / 'master.m3u8').write_text('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=960x540,CODECS="avc1.64001f,mp4a.40.2"\ntimeline.m3u8\n')
+    (folder / 'refresh.m3u8').write_text('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:6,\nrefresh.ts\n#EXT-X-ENDLIST\n')
+    (folder / 'refresh.ts').write_bytes(b'first')
     observed = []
     lock = threading.Lock()
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -72,7 +74,13 @@ def main():
             name = self.path.lstrip('/')
             path = folder / ("bytes.bin" if name in ("uncached.bin", "changed.bin") else name)
             if '/' in name or not path.is_file(): self.send_error(404); return
-            data = path.read_bytes(); size = len(data); start, end = 0, size - 1
+            data = path.read_bytes()
+            if name in ('refresh.m3u8', 'refresh.ts'):
+                with lock:
+                    live = sum(r['name'] == 'refresh.m3u8' for r in observed) >= (1 if name.endswith('m3u8') else 2)
+                if live:
+                    data = b'#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:6,\nrefresh.ts\n' if name.endswith('m3u8') else b'live'
+            size = len(data); start, end = 0, len(data) - 1
             requested = self.headers.get('Range')
             if requested:
                 match = re.fullmatch(r'bytes=(\d+)-(\d*)', requested)
@@ -104,6 +112,7 @@ def main():
         if result.returncode: print(result.stderr, end='')
         if result.returncode: raise RuntimeError(f'Checks failed; see {folder}')
         if sum(r['name'] == 'master.m3u8' for r in observed) != 1: raise RuntimeError('Duplicate HLS discovery')
+        if sum(r['name'] == 'refresh.ts' for r in observed) != 3: raise RuntimeError('VOD reuse or live invalidation failed')
         # Two independent preparations, plus one transport sample during discovery.
         for i in range(9):
             count = sum(r['name'] == f'timeline{i}.ts' for r in observed)
