@@ -417,6 +417,7 @@ final class PlaybackController: ObservableObject {
         let url: URL
         let candidates: [MediaCandidate]
         let asset: AVURLAsset?
+        var item: AVPlayerItem?
         let expires = ContinuousClock.now + .seconds(45)
     }
     private var upcoming: Upcoming?
@@ -425,6 +426,10 @@ final class PlaybackController: ObservableObject {
     private func cancelUpcoming() {
         upcomingTask?.cancel()
         upcomingTask = nil
+        if let queue = player as? AVQueuePlayer, let item = upcoming?.item,
+           queue.items().contains(where: { $0 === item }), item !== queue.currentItem {
+            queue.remove(item)
+        }
         upcoming = nil
     }
 
@@ -462,6 +467,13 @@ final class PlaybackController: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             self.upcoming = Upcoming(index: index, url: url, candidates: candidates, asset: asset)
+            guard let asset, let player = self.player as? AVQueuePlayer,
+                  let current = self.mediaItem, player.currentItem === current else { return }
+            let next = self.makePlayerItem(asset)
+            if player.canInsert(next, after: current) {
+                self.upcoming?.item = next
+                player.insert(next, after: current)
+            }
         }
     }
 
@@ -498,7 +510,7 @@ final class PlaybackController: ObservableObject {
     private static let pickerOpenProbeTimeout: Double = 30
     private static let routeProbeTimeout: Double = 12
 
-    init(player: AVPlayer = AVPlayer(),
+    init(player: AVPlayer = AVQueuePlayer(),
          networkLibrary: NetworkLibraryModel? = nil,
          showReceiverWaitingScreen: Bool? = nil,
          waitingScreenURL: @escaping () -> URL? = { Bundle.main.url(forResource: "WaitingScreen", withExtension: nil) },
@@ -587,6 +599,8 @@ final class PlaybackController: ObservableObject {
     }
 
     private func observePlayer() {
+        // Only the controller may advance after checking the route and recording completion.
+        if player is AVQueuePlayer { player.actionAtItemEnd = .pause }
         player.allowsExternalPlayback = integratesWithSystemPlayback && !localDebugPlayback
         player.isMuted = true
         observations = [
@@ -612,7 +626,7 @@ final class PlaybackController: ObservableObject {
         player.isMuted = true
         player.pause()
         player.replaceCurrentItem(with: nil)
-        player = AVPlayer()
+        player = AVQueuePlayer()
         waitingScreen = makeWaitingScreen()
         (debugWindow?.contentView as? AVPlayerView)?.player = player
         observePlayer()
@@ -2252,7 +2266,8 @@ final class PlaybackController: ObservableObject {
                 self.hasVideo = videoConfirmed
                 self.hasAudio = detectedAudio
                 if source.title == nil, let metadataTitle { self.title = metadataTitle }
-                let item = self.makePlayerItem(asset)
+                let reusable = warmed?.item.flatMap { $0.asset === asset && $0.status != .failed ? $0 : nil }
+                let item = reusable ?? self.makePlayerItem(asset)
                 self.nativeAudioGroup = audibleGroup?.options.isEmpty == false ? audibleGroup : nil
                 self.nativeAudioTitles = audioTitles
                 self.selectedNativeAudioID = nil

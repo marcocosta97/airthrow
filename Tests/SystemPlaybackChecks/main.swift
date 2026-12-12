@@ -45,7 +45,7 @@ private final class RemotePlayer: AVPlayer, @unchecked Sendable {
 
 /// A real decoder/clock for local HLS; only the route flag is simulated.
 /// The controller cannot unmute this verification player.
-private final class MutedLivePlayer: AVPlayer, @unchecked Sendable {
+private final class MutedLivePlayer: AVQueuePlayer, @unchecked Sendable {
     override var isExternalPlaybackActive: Bool { true }
     override var isMuted: Bool {
         get { true }
@@ -270,6 +270,23 @@ struct SystemPlaybackChecks {
                   && !PlaybackController.canWarmNext(vod, likelyToKeepUp: false), "Next item buffer gate")
         vod.preparationSpeed = 0.8
         try check(!PlaybackController.canWarmNext(vod, likelyToKeepUp: true), "Slow encoder must retain priority")
+        let queuePlayer = MutedLivePlayer()
+        let playlist = PlaybackController(player: queuePlayer, showReceiverWaitingScreen: false,
+            resolveSource: { ResolvedSource(url: $0) }, historyStore: MediaHistoryStore(defaults: nil),
+            xtreamCatalogDefaults: defaults, prepareSource: nil, integratesWithSystemPlayback: false)
+        defer { playlist.shutdown() }
+        try playlist.load(url("tracks.mp4").absoluteString)
+        try playlist.enqueue(url("tracks.mp4").absoluteString)
+        try await wait("queue ready") { playlist.refresh(); return playlist.snapshot.state == .ready }
+        try playlist.play()
+        try await wait("one native successor") { playlist.refresh(); return queuePlayer.items().count == 2 }
+        let successor = queuePlayer.items()[1]
+        try playlist.next()
+        try await wait("reuse native item") { playlist.refresh(); return queuePlayer.currentItem === successor }
+        try check(queuePlayer.items().count == 1 && playlist.snapshot.queue?.currentIndex == 1, "Queue advanced twice")
+        playlist.stop()
+        print("PASS native next item reuse and controlled queue advance")
+
         let livePlayer = MutedLivePlayer()
         let live = PlaybackController(player: livePlayer, showReceiverWaitingScreen: false,
             resolveSource: { ResolvedSource(url: $0, delivery: .hls, isLive: true) },
@@ -346,7 +363,7 @@ struct SystemPlaybackChecks {
             try await Task.sleep(for: .milliseconds(200))
             try check(metricUpdates == count, "Retired metric subscription kept publishing")
             print("PASS real muted HLS AVPlayer startup/seek metrics, URL-free encoding and cancellation")
-            print("6/6 system playback groups passed; physical AirPlay receiver untested")
+            print("7/7 system playback groups passed; physical AirPlay receiver untested")
         } else {
             print("5/5 system playback groups passed; native metrics require macOS 15; physical AirPlay receiver untested")
         }
