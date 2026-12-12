@@ -513,6 +513,7 @@ final class PlaybackController: ObservableObject {
         player.allowsExternalPlayback = integratesWithSystemPlayback
         player.isMuted = true
         observations = [
+            refreshOnChange(of: player, \.status),
             refreshOnChange(of: player, \.isExternalPlaybackActive),
             refreshOnChange(of: player, \.timeControlStatus),
             refreshOnChange(of: player, \.rate)
@@ -2650,7 +2651,8 @@ final class PlaybackController: ObservableObject {
 
     private func beginProbeIfReady() {
         guard !localDebugPlayback else { return }
-        guard probeWhenReady, mediaItem?.status == .readyToPlay, !loading, !probeRestoring,
+        guard probeWhenReady, player.status == .readyToPlay, player.currentItem === mediaItem,
+              mediaItem?.status == .readyToPlay, !loading, !probeRestoring,
               pendingResumePosition == nil else { return }
         if failure != nil {
             probeWhenReady = false

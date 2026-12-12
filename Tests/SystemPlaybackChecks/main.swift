@@ -18,6 +18,9 @@ private final class RemotePlayer: AVPlayer, @unchecked Sendable {
     nonisolated(unsafe) private var position = 0.0
     nonisolated(unsafe) private var playing = false
     nonisolated(unsafe) private var routed = true
+    nonisolated(unsafe) private var forcedStatus: AVPlayer.Status?
+    func simulateStatus(_ value: AVPlayer.Status?) { lock.withLock { forcedStatus = value } }
+    override var status: AVPlayer.Status { lock.withLock { forcedStatus } ?? super.status }
     nonisolated var external: Bool {
         get { lock.withLock { routed } }
         set { lock.withLock { routed = newValue } }
@@ -171,6 +174,17 @@ struct SystemPlaybackChecks {
                   && controller.selectRemoteLanguage(oldOption, enabled: true) == .commandFailed,
                   "Stop retained actionable language options")
         print("PASS native remote languages, selection feedback, Off, required groups, stale commands and Stop")
+
+        player.external = false
+        try controller.load(url("tracks.mp4").absoluteString)
+        try await wait { controller.refresh(); return controller.snapshot.state == .awaitingReceiver }
+        player.simulateStatus(.unknown)
+        controller.pickerWillOpen()
+        try check(controller.snapshot.state == .awaitingReceiver, "Preroll began before AVPlayer was ready")
+        player.simulateStatus(nil)
+        try await wait { controller.refresh(); return controller.snapshot.state == .connecting }
+        controller.pickerDidClose()
+        controller.stop()
         do {
             let preparedPlayer = RemotePlayer()
             let preparedController = PlaybackController(player: preparedPlayer, showReceiverWaitingScreen: false,
