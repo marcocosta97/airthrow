@@ -55,6 +55,7 @@ public final class MediaHistoryStore {
     private var sessionOnlyReferences: Set<String> = []
     private var resolvedSources: [String: URL] = [:]
     private var retainedEntryIDs: Set<UUID>
+    private var unreadableHistory = false
     public private(set) var isReadOnly: Bool
     private var recordingPlaylist = false
     private var playlistCredentialReferences: Set<String> = []
@@ -67,8 +68,14 @@ public final class MediaHistoryStore {
         self.defaults = defaults
         self.credentials = credentials ?? (defaults == nil ? MemoryMediaHistoryCredentials() : KeychainMediaHistoryCredentials())
         var seen = Set<String>()
-        if let data = defaults?.data(forKey: Self.key), data.count <= 32 * 1024 * 1024,
-           let decoded = try? JSONDecoder().decode([MediaHistoryEntry].self, from: data) {
+        if let stored = defaults?.object(forKey: Self.key) {
+            guard let data = stored as? Data, data.count <= 32 * 1024 * 1024,
+                  let decoded = try? JSONDecoder().decode([MediaHistoryEntry].self, from: data) else {
+                entries = []
+                unreadableHistory = true
+                isReadOnly = true
+                return
+            }
             let removesLegacySecrets = decoded.contains { Self.containsCredentials($0.url) }
             let accepted = decoded.sorted(by: Self.precedes).filter {
                 Self.validURL($0.url) && !Self.containsCredentials($0.url) && $0.url.absoluteString.utf8.count <= 16_384
@@ -284,7 +291,7 @@ public final class MediaHistoryStore {
         }
     }
     public func retainPlaylistEntries(_ ids: Set<UUID>?) {
-        isReadOnly = ids == nil
+        isReadOnly = unreadableHistory || ids == nil
         retainedEntryIDs = Set((ids ?? []).prefix(VideoPlaylistStore.maximumTotalEntries))
     }
     private static func trimmed(_ entries: [MediaHistoryEntry], retaining ids: Set<UUID>) -> [MediaHistoryEntry] {

@@ -124,6 +124,17 @@ struct VideoPlaylistChecks {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let credentials = SyntheticCredentials()
+        for broken: Any in [Data("[{}]".utf8), "unknown format"] {
+            defaults.set(broken, forKey: "mediaHistory.v1")
+            let preserved = MediaHistoryStore(defaults: defaults, credentials: credentials)
+            preserved.retainPlaylistEntries([])
+            precondition(preserved.isReadOnly && preserved.entries.isEmpty)
+            precondition(preserved.record(URL(string: "https://fixture.invalid/new.mp4")!, title: "New", kind: .video) == nil)
+            preserved.clearIncludingPinned()
+            precondition((broken as AnyObject).isEqual(defaults.object(forKey: "mediaHistory.v1")))
+        }
+        defaults.removeObject(forKey: "mediaHistory.v1")
+        print("PASS unreadable history survives launch, playlist refresh and writes")
         let original = MediaHistoryStore(defaults: defaults, credentials: credentials)
         let protected = URL(string: "https://fixture.invalid/old.mp4?username=fixture&password=synthetic")!
         let oldID = original.record(protected, title: "Saved older video", kind: .video, retainForPlaylist: true)!

@@ -479,6 +479,7 @@ final class PlaybackController: ObservableObject {
                                                              retainedEntryIDs: self.videoPlaylistStore.retainedHistoryIDs)
         self.historyStore.retainPlaylistEntries(self.videoPlaylistStore.retainedHistoryIDs)
         self.history = self.historyStore.entries
+        if self.historyStore.isReadOnly { self.notice = "History is read-only. Your saved data has been preserved." }
         self.loadIPTVCatalog = loadIPTVCatalog
         // Injected resolvers in offline checks keep their original contract.
         if let checkHTTPAuthentication { self.checkHTTPAuthentication = checkHTTPAuthentication }
@@ -681,7 +682,7 @@ final class PlaybackController: ObservableObject {
     }
     private var historyEditingAvailable: Bool {
         guard !historyStore.isReadOnly else {
-            notice = "History is read-only because saved playlists could not be read. Your saved data has been preserved."
+            notice = "History is read-only because saved data could not be read. Your data has been preserved."
             return false
         }
         return true
