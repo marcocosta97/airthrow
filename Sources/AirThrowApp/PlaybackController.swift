@@ -503,7 +503,7 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    private var queue: QueueState? {
+    @Published private var queue: QueueState? {
         didSet {
             queueSnapshot = queue.map { queue in
                 PlaybackQueueSnapshot(title: queue.title, currentIndex: queue.currentIndex,

@@ -1,4 +1,5 @@
 import SwiftUI
+import MediaPlayer
 #if SWIFT_PACKAGE
 import AirThrowCore
 #endif
@@ -12,7 +13,7 @@ struct PlaylistPanel: View {
         VStack(spacing: 0) {
             if controller.inspectorPage == .playlist, let queue = controller.snapshot.queue {
                 InspectorHeader(title: "Queue", back: nil)
-                PlaylistView(queue: queue) { index in
+                PlaylistView(controller: controller, queue: queue) { index in
                     controller.perform { try controller.selectQueueItem(at: index) }
                 }
             } else if controller.inspectorPage == .xtream, let library = controller.xtreamLibrary {
@@ -31,6 +32,7 @@ struct PlaylistPanel: View {
 }
 
 struct PlaylistView: View {
+    @ObservedObject var controller: PlaybackController
     let queue: PlaybackQueueSnapshot
     let selectItem: (Int) -> Void
     var saveQueue: (() -> Void)? = nil
@@ -41,11 +43,21 @@ struct PlaylistView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(queue.title).font(.headline).lineLimit(2)
                 Spacer(minLength: 8)
-                if let saveQueue {
-                    Menu("Queue actions", systemImage: "ellipsis") {
+                Menu("Queue actions", systemImage: "ellipsis") {
+                    Toggle("Shuffle", isOn: Binding(get: { controller.shuffleEnabled },
+                        set: { controller.setShuffle($0 ? .items : .off) }))
+                        .disabled(queue.items.count < 2)
+                    Picker("Repeat", selection: Binding(get: { controller.repeatMode },
+                        set: { controller.setRepeat($0) })) {
+                        Text("Off").tag(MPRepeatType.off)
+                        Text("One").tag(MPRepeatType.one)
+                        Text("All").tag(MPRepeatType.all)
+                    }
+                    if let saveQueue {
+                        Divider()
                         Button("Save Current Queue…", action: saveQueue)
-                    }.menuStyle(.borderlessButton).fixedSize()
-                }
+                    }
+                }.menuStyle(.borderlessButton).fixedSize()
                 Text("\(queue.currentIndex + 1) of \(queue.items.count)")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }

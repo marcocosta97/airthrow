@@ -356,7 +356,7 @@ struct LibraryShell: View {
         switch controller.inspectorPage {
         case .playlist:
             if let queue = controller.snapshot.queue {
-                PlaylistView(queue: queue, selectItem: { index in
+                PlaylistView(controller: controller, queue: queue, selectItem: { index in
                     controller.perform { try controller.selectQueueItem(at: index) }
                 }, saveQueue: { videoPlaylistNameDraft = VideoPlaylistNameDraft(name: queue.title, savingQueue: true) })
             } else {
