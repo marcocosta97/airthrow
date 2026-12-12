@@ -263,6 +263,23 @@ private actor AccessProbe: ShareProvider {
             let (data, response) = try await URLSession.shared.data(for: request)
             try check((response as? HTTPURLResponse)?.statusCode == 206 && data == Data(repeating: 42, count: 4096), "authenticated relay distant byte ranges")
             do { _ = try await dav.playbackURL("NoRanges.mp4"); throw NSError(domain: "accepted ignored range", code: 1) } catch ShareError.noRanges { print("PASS explicit download required when ranges ignored") }
+            let library = NetworkLibraryModel(directory: temporary, providerFactory: { _ in dav })
+            let share = try NetworkShare(name: "Test", kind: .webDAV, endpoint: endpoint, connectAutomatically: true)
+            library.configuration.shares = [share]
+            let reference = try share.reference("NoRanges.mp4")
+            let controller = PlaybackController(networkLibrary: library, showReceiverWaitingScreen: false,
+                resolveSource: { url in
+                    guard url.isFileURL else { throw ShareError.invalidResponse }
+                    throw AppFailure(.invalidRequest, "Fixture download complete")
+                }, playbackDefaults: historyDefaults, xtreamCatalogDefaults: historyDefaults, integratesWithSystemPlayback: false)
+            defer { controller.shutdown() }
+            for download in [true, false] {
+                controller.loadShare(reference, title: "Fixture", download: download)
+                for _ in 0..<500 where controller.snapshot.state == .loading { try await Task.sleep(for: .milliseconds(20)) }
+                let expected = download ? "Fixture download complete" : ShareError.noRanges.localizedDescription
+                try check(controller.snapshot.error == expected, download ? "Explicit open downloads a local file" : "Reopening after Stop requires fresh download consent")
+                controller.stop()
+            }
             let destination = temporary.appendingPathComponent("download.mp4")
             try await dav.download("NoRanges.mp4", to: destination, maximumBytes: 40 * 1024 * 1024) { _ in }
             let downloaded = try Data(contentsOf: destination)

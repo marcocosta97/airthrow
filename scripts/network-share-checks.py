@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Synthetic WebDAV, connection and navigation checks; never accesses saved share configuration."""
-from check_build import build_check
+from check_build import build_check, PLAYER_SOURCES
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import base64
@@ -67,7 +67,7 @@ if __name__ == '__main__':
     build = ROOT / 'build/network-share-checks'
     build.mkdir(parents=True, exist_ok=True)
     binary = build / 'NetworkShareChecks'
-    build_check('NetworkShareChecks', str(binary), ("NetworkLibraryModel.swift",))
+    build_check('NetworkShareChecks', str(binary), PLAYER_SOURCES)
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

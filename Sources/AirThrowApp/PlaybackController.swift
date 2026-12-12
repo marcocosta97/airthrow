@@ -229,7 +229,6 @@ final class PlaybackController: ObservableObject {
     let networkLibrary: NetworkLibraryModel
     private var sharePlayback: SharePlayback?
     private var retiredSharePlayback: SharePlayback?
-    private var shareDownloads: Set<URL> = []
     private var authenticatedMedia: HTTPMediaRelay?
     private var variantMediaRelay: HTTPMediaRelay?
     private var retiredVariantMediaRelay: HTTPMediaRelay?
@@ -606,10 +605,9 @@ final class PlaybackController: ObservableObject {
     }
 
     func loadShare(_ reference: URL, title: String, download: Bool = false) {
-        if download { shareDownloads.insert(reference) }
         sourceInput = ""
         startLoad(reference, autoplay: autoplayVideos, waitForReceiver: autoplayVideos && !playbackOutputAvailable,
-                  titleOverride: title, recordHistory: true)
+                  titleOverride: title, recordHistory: true, allowShareDownload: download)
     }
 
     func unmountShare(_ id: UUID) {
@@ -1761,7 +1759,7 @@ final class PlaybackController: ObservableObject {
                            audioProcessing: AudioProcessingOptions? = nil,
                            recognizeImageSubtitles: Bool? = nil,
                            preferences: LoadPreferences? = nil, recordHistory: Bool = false,
-                           liveChannel: Bool? = nil, staged: StagedEnhancement? = nil) {
+                           liveChannel: Bool? = nil, staged: StagedEnhancement? = nil, allowShareDownload: Bool = false) {
         let resumedPosition = changingSource && !snapshot.isLive
             ? (pendingResumePosition ?? pendingSeek
                 ?? ((!loadInProgress && !probing && !probeRestoring)
@@ -1882,7 +1880,7 @@ final class PlaybackController: ObservableObject {
                     if url.scheme == "airthrow-share", let existing = self.sharePlayback {
                         resolvedURL = existing.url
                     } else if url.scheme == "airthrow-share" {
-                        let resource = try await self.networkLibrary.resolve(url, allowDownload: self.shareDownloads.contains(url))
+                        let resource = try await self.networkLibrary.resolve(url, allowDownload: allowShareDownload)
                         guard !Task.isCancelled, self.generation == id else { resource.stop(); return }
                         self.sharePlayback = resource
                         resolvedURL = resource.url
