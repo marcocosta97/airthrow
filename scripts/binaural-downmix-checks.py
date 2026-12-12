@@ -135,6 +135,11 @@ for name, source, delay in [("binaural", "input", 0), ("later-night", "input", 0
     for samples in [a, b]:
         onset = next(i//2/48000 for i, v in enumerate(samples) if abs(v) > 0.002)
         assert abs(onset - (1+delay)) < 0.025, (name, onset, delay)
+    if name == "side":
+        # The first impulse catches sub-millisecond AC-3 priming errors even before the first cut.
+        def peak(samples):
+            return max(range(47500, 48500), key=lambda i: abs(samples[2*i]))
+        assert abs(peak(a) - peak(b)) <= 1, "AC-3 priming shifted the first impulse"
     # Separate encoders may quantize differently, but each seam must retain the continuous signal.
     seams = []
     elapsed = 0

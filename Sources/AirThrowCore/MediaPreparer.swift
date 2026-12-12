@@ -851,12 +851,13 @@ public struct MediaPreparer: Sendable {
             PreparationTrace.mark(.sourceProbe)
             let videoInput: Probe
             let audioInput: Probe
-            let inspectStart = allowHLSInput && source.enhancement != .original
+            let inspectAudio = source.audioProcessing.isActive && mode == .progressiveHLS
+            let inspectStart = (allowHLSInput && source.enhancement != .original) || (inspectAudio && source.audio == nil)
             let videoURL = source.url, videoHeaders = source.headers
             async let videoProbe = probe(videoURL, headers: videoHeaders, executable: ffprobe,
                                          hls: allowHLSInput, inspectStart: inspectStart)
             if let audio = source.audio {
-                async let audioProbe = probe(audio.url, headers: audio.headers, executable: ffprobe, hls: allowHLSInput)
+                async let audioProbe = probe(audio.url, headers: audio.headers, executable: ffprobe, hls: allowHLSInput, inspectStart: inspectAudio)
                 videoInput = try await videoProbe
                 PreparationTrace.mark(.audioProbe)
                 audioInput = try await audioProbe
@@ -2067,7 +2068,7 @@ public struct MediaPreparer: Sendable {
         func edge(_ seconds: Double) -> Int64 { Int64(max(0, ceil(seconds * Double(rate) / frame - 1e-7))) * Int64(frame) }
         let first = edge(start), end = edge(start + length)
         // FIR history is under 4 ms; the night compressor needs several release periods after a seek.
-        let history = source.audioProcessing.binaural && source.audioProcessing.nightMode ? 1.5 : 0.3
+        let history = source.audioProcessing.binaural && source.audioProcessing.nightMode ? 2.5 : 0.3
         let preroll = Int64(ceil(history * Double(rate) / frame)) * Int64(frame)
         let decode = max(0, first - preroll)
         let origin = Double(timeline.cuts[0].pts) * timeline.videoTimeBase
@@ -2075,7 +2076,8 @@ public struct MediaPreparer: Sendable {
         let delay = source.audioProcessing.delaySeconds
         let audioOffset = source.audio == nil ? 0 : timeline.audioOffset
         let seek = max(0, Double(decode) / Double(rate) + inputOffset - delay)
-        var args = ["-v", "error", "-nostdin", "-n", "-copyts", "-noaccurate_seek", "-ss", MediaClock.seconds(seek)]
+        var args = ["-v", "error", "-nostdin", "-n", "-copyts"]
+        if seek > 0 { args += ["-noaccurate_seek", "-ss", MediaClock.seconds(seek)] }
         args += try Self.inputArguments(url: source.audio?.url ?? source.url, headers: source.audio?.headers ?? source.headers)
         args += ["-map", "0:\(plan.audio.index)", "-vn", "-sn", "-dn"]
         if lossless { args += ["-c:a", "flac", "-sample_fmt", "s32", "-frame_size", "4096", "-strict", "-2"] }
@@ -2092,6 +2094,11 @@ public struct MediaPreparer: Sendable {
         } else if let block = plan.audio.fixedFLACBlockSamples {
             let declaredStart = Double(plan.audio.start_time ?? "") ?? 0
             filters.append("asetpts='(N+round((STARTPTS*TB-\(MediaClock.seconds(declaredStart)))*SR/\(block))*\(block))/SR/TB+\(MediaClock.seconds(declaredStart))/TB'")
+        } else if plan.audio.codec_name == "ac3", seek > 0, plan.audioPriming > 0 {
+            // Matroska rounds packet times to ms. Restore the 1536-sample grid relative to decoder priming.
+            let start = MediaClock.seconds(Double(plan.audio.start_time ?? "") ?? 0)
+            let skip = plan.audioPriming
+            filters.append("asetpts='(N+round(((STARTPTS*TB-\(start))*SR+\(skip))/1536)*1536-\(skip))/SR/TB+\(start)/TB'")
         } else if plan.audio.codec_name == "dts" {
             let declaredStart = Double(plan.audio.start_time ?? "") ?? 0
             filters.append("asetpts='(N+if(eq(N,0),st(0,round((STARTPTS*TB-\(MediaClock.seconds(declaredStart)))*SR/NB_SAMPLES)*NB_SAMPLES),ld(0)))/SR/TB+\(MediaClock.seconds(declaredStart))/TB'")
@@ -2686,6 +2693,7 @@ public struct MediaPreparer: Sendable {
         let video: Stream
         let audio: Stream
         let audioInput: Int
+        let audioPriming: Int
         let videoAction: TrackAction
         let audioAction: TrackAction
         /// AAC stereo kept beside a copied AC-3/E-AC-3 track so a receiver that
@@ -2800,7 +2808,9 @@ public struct MediaPreparer: Sendable {
                 throw PreparationFailure.conversionWouldDownscale
             }
         }
+        let priming = audioInput.packets?.first { $0.stream_index == audio.index }?.side_data_list?.compactMap(\.skip_samples).first
         return PreparationPlan(video: video, audio: audio, audioInput: separateAudio ? 1 : 0,
+                               audioPriming: priming ?? 0,
                                videoAction: videoAction, audioAction: audioAction,
                                stereoFallback: stereoFallback, stereoFallbackAction: stereoFallbackAction,
                                losslessAudio: usesLossless, enhancement: enhancement)
@@ -3054,7 +3064,7 @@ public struct MediaPreparer: Sendable {
         let initialPackets = inspectStart ? ["-read_intervals", "%+#64"] : []
         let arguments = ["-v", "error"] + options + initialPackets + ["-show_data", "-show_entries",
             "format=duration,size,format_name,start_time:stream=time_base,start_time,index,codec_type,codec_name,has_b_frames,codec_tag_string,pix_fmt,width,height,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,extradata,color_range,color_transfer,color_primaries,color_space,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data:stream_tags=language,title"
-                + (inspectClocks || inspectStart ? ":packet=stream_index,pts,dts" : ""),
+                + (inspectClocks || inspectStart ? ":packet=stream_index,pts,dts:packet_side_data=skip_samples" : ""),
             "-of", "json", "-i", isLocal ? url.path : url.absoluteString]
         let data = try await runProbe(executable: executable, arguments: arguments,
                                       timeout: .seconds(mpegts ? 8 : 40), retry: !isLocal)
@@ -3084,7 +3094,13 @@ public struct MediaPreparer: Sendable {
         let streams: [Stream]
         let format: Format
         let packets: [Packet]?
-        struct Packet: Decodable { let stream_index: Int; let pts: Int64?; let dts: Int64? }
+        struct Packet: Decodable {
+            let stream_index: Int
+            let pts: Int64?
+            let dts: Int64?
+            struct SideData: Decodable { let skip_samples: Int? }
+            let side_data_list: [SideData]?
+        }
         func videoLeadIn(stream: Stream) -> Double {
             guard format.format_name == "hls", let origin = Double(format.start_time ?? ""),
                   let scale = try? RemuxTimeline.timeBase(stream.time_base),
