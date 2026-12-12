@@ -184,6 +184,14 @@ struct SystemPlaybackChecks {
         player.simulateStatus(nil)
         try await wait { controller.refresh(); return controller.snapshot.state == .connecting }
         controller.pickerDidClose()
+        player.simulateStatus(.failed)
+        controller.refresh()
+        try check(controller.player !== player && player.currentItem == nil, "Terminal player failure was not isolated")
+        try await wait("replacement player", seconds: 25) {
+            controller.refresh()
+            return controller.snapshot.state == .awaitingReceiver
+        }
+        try check(controller.player.isMuted && controller.player.currentItem != nil, "Recovery lost the video or unmuted the Mac")
         controller.stop()
         do {
             let preparedPlayer = RemotePlayer()

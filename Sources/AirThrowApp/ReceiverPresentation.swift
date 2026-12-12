@@ -75,7 +75,7 @@ private struct ReceiverRoutePicker: NSViewRepresentable {
 
     func makeNSView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
-        view.player = controller.player
+        context.coordinator.binding = controller.$player.sink { [weak view] player in view?.player = player }
         view.delegate = context.coordinator
         view.isRoutePickerButtonBordered = false
         return view
@@ -85,6 +85,7 @@ private struct ReceiverRoutePicker: NSViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, AVRoutePickerViewDelegate {
         let controller: PlaybackController
+        var binding: AnyCancellable?
         init(_ controller: PlaybackController) { self.controller = controller }
 
         nonisolated func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {

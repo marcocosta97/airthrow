@@ -97,7 +97,8 @@ final class PlaybackController: ObservableObject {
         var hasNext: Bool { entries.dropFirst(currentIndex + 1).contains { $0.url != nil } }
     }
 
-    let player: AVPlayer
+    @Published private(set) var player: AVPlayer
+    private var recoveredPlayer = false
     @Published private(set) var snapshot = PlaybackSnapshot()
     @Published private(set) var notice: String?
     @Published private(set) var externalSubtitles: ExternalSubtitles?
@@ -379,9 +380,12 @@ final class PlaybackController: ObservableObject {
     private var mediaItem: AVPlayerItem?
     @Published private(set) var showReceiverWaitingScreen: Bool
     private let waitingScreenURL: () -> URL?
-    private lazy var waitingScreen = ReceiverWaitingScreen(player: player, mediaURL: waitingScreenURL,
+    private lazy var waitingScreen = makeWaitingScreen()
+    private func makeWaitingScreen() -> ReceiverWaitingScreen {
+        ReceiverWaitingScreen(player: player, mediaURL: waitingScreenURL,
         changed: { [weak self] in self?.refresh() },
         failed: { [weak self] in self?.notice = "The TV waiting screen could not be opened. You can still load a video." })
+    }
     private var probePosition: Double = 0
     private var wasExternal = false
     private var failure: String?
@@ -510,17 +514,7 @@ final class PlaybackController: ObservableObject {
         self.resolvePlaylist = resolvePlaylist
         self.prepareSource = prepareSource
         self.afterPlaybackBehavior = afterPlaybackBehavior
-        player.allowsExternalPlayback = integratesWithSystemPlayback
-        player.isMuted = true
-        observations = [
-            refreshOnChange(of: player, \.status),
-            refreshOnChange(of: player, \.isExternalPlaybackActive),
-            refreshOnChange(of: player, \.timeControlStatus),
-            refreshOnChange(of: player, \.rate)
-        ]
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
-        }
+        observePlayer()
         if integratesWithSystemPlayback {
             installRemoteCommands()
             updateNowPlaying()
@@ -534,6 +528,60 @@ final class PlaybackController: ObservableObject {
         }
         self.playbackLog.setEnabled(playbackLogEnabled)
         updatePlaybackLogTimer()
+    }
+
+    private func observePlayer() {
+        player.allowsExternalPlayback = integratesWithSystemPlayback && !localDebugPlayback
+        player.isMuted = true
+        observations = [
+            refreshOnChange(of: player, \.status),
+            refreshOnChange(of: player, \.isExternalPlaybackActive),
+            refreshOnChange(of: player, \.timeControlStatus),
+            refreshOnChange(of: player, \.rate)
+        ]
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+    }
+
+    private func detachPlayer() {
+        if let timeObserver { player.removeTimeObserver(timeObserver); self.timeObserver = nil }
+        observations.removeAll()
+    }
+
+    private func recoverFailedPlayer() {
+        let wasWaiting = waitingScreen.isActive
+        detachPlayer()
+        waitingScreen.stop()
+        player.isMuted = true
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        player = AVPlayer()
+        waitingScreen = makeWaitingScreen()
+        (debugWindow?.contentView as? AVPlayerView)?.player = player
+        observePlayer()
+        if wasWaiting { waitingScreen.start(); return }
+        guard mediaItem != nil, failure == nil else { refresh(); return }
+        guard !recoveredPlayer else {
+            fail(.playbackInterrupted, message: "The player failed again. Reload the video.", advancingQueue: false)
+            return
+        }
+        recoveredPlayer = true
+        reloadCurrentDelivery()
+    }
+
+    private func reloadCurrentDelivery() {
+        guard let url = originalSourceURL, var preferences = loadPreferences else {
+            fail(.playbackInterrupted, advancingQueue: false)
+            return
+        }
+        if !snapshot.isLive {
+            preferences.resumePosition = pendingSeek ?? pendingResumePosition ?? snapshot.position
+            preferences.resumeDuration = snapshot.duration
+        }
+        startLoad(url, retry: true, preservingQueue: queue != nil,
+                  autoplay: playWhenReady || playbackRequested, titleOverride: title,
+                  sourceChoice: sourceChoice, preferences: preferences)
     }
 
     /// A nil generation refreshes for the player's whole lifetime; otherwise only while that load is current.
@@ -1810,6 +1858,7 @@ final class PlaybackController: ObservableObject {
             stageEnhancement(url, fallback: fallback, preferences: preferences, prepare: prepareSource)
             return
         }
+        if !retry && !changingSource && fallback == nil { recoveredPlayer = false }
         let retryRoute = hasOpenedPicker || playbackOutputAvailable
         let retainedCandidates = fallback == nil ? [] : sourceCandidates
         let receiverReplacement = player.currentItem != nil && (playbackOutputAvailable || playWhenReady)
@@ -3164,6 +3213,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func refresh() {
+        if player.status == .failed, !observations.isEmpty { recoverFailedPlayer(); return }
         defer { playbackLog.record(snapshot, session: generation) }
         captureLivePipeline()
         waitingScreen.reconcile()
@@ -3660,8 +3710,7 @@ final class PlaybackController: ObservableObject {
         debugWindow?.close(); debugWindow = nil
         cancelIPTVImport()
         stop()
-        if let timeObserver { player.removeTimeObserver(timeObserver); self.timeObserver = nil }
-        observations.removeAll()
+        detachPlayer()
         remoteTargets.forEach { $0.0.removeTarget($0.1) }
         remoteTargets.removeAll()
     }
