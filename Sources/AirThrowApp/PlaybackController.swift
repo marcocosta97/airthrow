@@ -403,6 +403,7 @@ final class PlaybackController: ObservableObject {
     // AVPlayer can briefly report paused during an active AirPlay session.
     // Keep idle sleep prevention tied to the requested session, not that sample.
     private var playbackRequested = false
+    private var observedPlaying = false
     private var queueSnapshot: PlaybackQueueSnapshot?
     private var queue: QueueState? {
         didSet {
@@ -2993,6 +2994,7 @@ final class PlaybackController: ObservableObject {
         changingSource = false
         sourceOptionsGeneration = UUID()
         actualPlaybackPath = nil
+        observedPlaying = false
         ended = false; hasPlayed = false; failure = nil; failureReason = nil; playbackErrorDismissed = false
         playWhenReady = false
         waitsForAutoplayReceiver = false
@@ -3242,6 +3244,21 @@ final class PlaybackController: ObservableObject {
             if player.rate != 0 { player.pause() }
         }
         let item = mediaItem
+        // A receiver may pause AVPlayer without sending a remote command.
+        if external, item?.status == .readyToPlay, !loadInProgress, failure == nil,
+           !probing, !probeRestoring, !probeRestoreFailed, pendingSeek == nil,
+           pendingResumePosition == nil, !ended {
+            if player.timeControlStatus == .playing {
+                observedPlaying = true
+                playbackRequested = true
+            } else if observedPlaying, player.timeControlStatus == .paused, player.rate == 0 {
+                observedPlaying = false
+                playbackRequested = false
+                liveFollowRequested = false
+                item?.automaticallyPreservesTimeOffsetFromLive = false
+                checkpointHistory(force: true)
+            }
+        } else { observedPlaying = false }
         if pendingSeek == nil, let position = finite(player.currentTime().seconds) {
             preparedMedia?.updatePlaybackPosition(pendingResumePosition ?? position,
                 playing: playbackRequested && !probing && !probeRestoring)

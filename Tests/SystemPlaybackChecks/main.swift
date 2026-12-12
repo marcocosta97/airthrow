@@ -94,6 +94,12 @@ struct SystemPlaybackChecks {
                       "Invalid or unseekable remote interval was accepted")
         }
         try controller.play()
+        player.pause()
+        controller.refresh()
+        try controller.seek(3)
+        try await wait { controller.refresh(); return controller.pendingSeek == nil }
+        try check(player.rate == 0, "A seek restarted receiver-paused video")
+        try controller.play()
         try check(controller.performRemoteSkip(interval: 0.5, forward: true) == .success, "Playing skip failed")
         try await wait { controller.refresh(); return controller.pendingSeek == nil }
         try check(player.rate == 1, "Remote skip lost play intent")
