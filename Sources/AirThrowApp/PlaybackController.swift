@@ -1776,10 +1776,10 @@ final class PlaybackController: ObservableObject {
                                                          subtitle: changingSource || retry || fallback != nil
                                                             ? subtitlePreference : nil)
         if let audioProcessing { preferences.audioProcessing = audioProcessing }
-        else if changingSource || retry || fallback != nil { preferences.audioProcessing = self.audioProcessing }
+        else if staged == nil, changingSource || retry || fallback != nil { preferences.audioProcessing = self.audioProcessing }
         if let recognizeImageSubtitles { preferences.recognizeImageSubtitles = recognizeImageSubtitles }
-        else if changingSource || retry || fallback != nil { preferences.recognizeImageSubtitles = self.recognizeImageSubtitles }
-        if changingSource || retry || fallback != nil { preferences.externalSubtitles = externalSubtitles }
+        else if staged == nil, changingSource || retry || fallback != nil { preferences.recognizeImageSubtitles = self.recognizeImageSubtitles }
+        if staged == nil, changingSource || retry || fallback != nil { preferences.externalSubtitles = externalSubtitles }
         if preferences.enhancement == .original { preferences.followsUpscalerRanking = false }
         if changingSource {
             preferences.resumePosition = resumedPosition

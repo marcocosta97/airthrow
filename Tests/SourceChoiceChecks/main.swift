@@ -601,12 +601,14 @@ struct SourceChoiceChecks {
         try controller.selectEnhancement(.original)
         try await Task.sleep(for: .milliseconds(250))
         try check(controller.player.currentItem === first, "A cancelled enhancement replaced the original")
-        try controller.selectEnhancement(.upscale1080)
+        try controller.applyVideoOptions(sourceID: nil, enhancement: .upscale1080, output4K: false,
+                                         recognizeImageSubtitles: true)
         let deadline = Date().addingTimeInterval(10)
         while controller.player.currentItem === first && Date() < deadline {
             try await Task.sleep(for: .milliseconds(25))
         }
         let installed = try await settle(controller, states: [.playing, .ended])
+        try check(controller.recognizeImageSubtitles, "Staged enhancement discarded the OCR selection")
         let choices = await requests.choices
         try check(controller.player.currentItem !== first && installed.videoEnhancement == .upscale1080
                   && choices.filter { $0 == .upscale1080 }.count == 1, "Staged replacement missing or prepared twice")
