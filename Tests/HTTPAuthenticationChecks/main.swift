@@ -75,6 +75,21 @@ struct HTTPAuthenticationChecks {
             let (data, response) = try await URLSession.shared.data(for: request)
             return (data, response as! HTTPURLResponse)
         }
+        do {
+            let pool = HTTPMediaTransfer.Pool()
+            let request = URLRequest(url: source("/public/burst.ts"))
+            let cancelled = HTTPMediaTransfer(request: request, credentials: nil, pool: pool)
+            let retired = pool.take()
+            let staleTask = retired.dataTask(with: request)
+            cancelled.cancel()
+            retired.invalidateAndCancel()
+            cancelled.urlSession(retired, task: staleTask, didCompleteWithError: nil)
+            await Task.yield()
+            let fresh = pool.take()
+            try check(fresh !== retired, "Late completion cannot recycle an invalidated session")
+            fresh.invalidateAndCancel()
+        }
+
         let burstSink = DeferredRelaySink()
         let burst = HTTPRelayStream(url: source("/public/burst.ts"), method: "GET", headers: [:], credentials: nil,
             rewrite: { data, _ in data }, send: { data, completion in burstSink.send(data, completion: completion) },

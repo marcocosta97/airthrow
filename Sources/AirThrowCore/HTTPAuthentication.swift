@@ -175,6 +175,8 @@ final class HTTPMediaTransfer: NSObject, URLSessionDataDelegate {
     }
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         Task { @MainActor in
+            // Cancellation can invalidate the lease after URLSession queued a successful completion.
+            guard self.task === task, self.session === session else { return }
             let callback = completed
             response = nil; data = nil; completed = nil
             self.task = nil; self.session = nil
