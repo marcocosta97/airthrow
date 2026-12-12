@@ -42,6 +42,17 @@ jobs:
       - name: Upscaler preferences and fallback policy
         run: .build/debug/SuperResolutionChecks
 
+      - name: Native HLS and AI preparation on supported hardware
+        run: |
+          supported=$(swift -e 'import VideoToolbox
+          if #available(macOS 26, *) { print(VTLowLatencySuperResolutionScalerConfiguration.isSupported) } else { print(false) }')
+          if [ "$supported" = true ]; then
+            python3 scripts/native-preparation-checks.py
+            python3 scripts/super-resolution-checks.py
+          else
+            echo "::notice::Apple low-latency super resolution unavailable on this runner"
+          fi
+
       - name: Share extension checks (headless)
         run: bash scripts/share-checks.sh
 
