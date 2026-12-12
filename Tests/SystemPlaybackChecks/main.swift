@@ -262,6 +262,14 @@ struct SystemPlaybackChecks {
         timed.cancel()
         print("PASS embedded artwork, bounded video poster, replacement cancellation, clearing and deadline")
 
+        var vod = PlaybackSnapshot()
+        vod.state = .playing
+        vod.position = 75
+        vod.duration = 100
+        try check(PlaybackController.canWarmNext(vod, likelyToKeepUp: true)
+                  && !PlaybackController.canWarmNext(vod, likelyToKeepUp: false), "Next item buffer gate")
+        vod.preparationSpeed = 0.8
+        try check(!PlaybackController.canWarmNext(vod, likelyToKeepUp: true), "Slow encoder must retain priority")
         let livePlayer = MutedLivePlayer()
         let live = PlaybackController(player: livePlayer, showReceiverWaitingScreen: false,
             resolveSource: { ResolvedSource(url: $0, delivery: .hls, isLive: true) },

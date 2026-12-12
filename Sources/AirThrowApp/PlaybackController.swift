@@ -412,6 +412,59 @@ final class PlaybackController: ObservableObject {
     private var playbackRequested = false
     private var observedPlaying = false
     private var queueSnapshot: PlaybackQueueSnapshot?
+    private struct Upcoming {
+        let index: Int
+        let url: URL
+        let candidates: [MediaCandidate]
+        let asset: AVURLAsset?
+        let expires = ContinuousClock.now + .seconds(45)
+    }
+    private var upcoming: Upcoming?
+    private var upcomingTask: Task<Void, Never>?
+
+    private func cancelUpcoming() {
+        upcomingTask?.cancel()
+        upcomingTask = nil
+        upcoming = nil
+    }
+
+    static func canWarmNext(_ state: PlaybackSnapshot, likelyToKeepUp: Bool) -> Bool {
+        guard state.state == .playing, !state.isLive, let duration = state.duration,
+              let position = state.position, (0...30).contains(duration - position),
+              (state.preparationSpeed ?? 1) >= 1 else { return false }
+        if state.preparedRanges == nil && likelyToKeepUp { return true }
+        return PlaybackPolicy.readyRanges(state).contains {
+            $0.start <= position && $0.end >= min(duration - 0.25, position + 10)
+        }
+    }
+
+    private func warmNextIfNeeded() {
+        guard let queue, !ended else { return }
+        guard !loadInProgress, !probing, !probeRestoring, pendingSeek == nil, enhancementJob == nil,
+              playbackOutputAvailable, Self.canWarmNext(snapshot, likelyToKeepUp: mediaItem?.isPlaybackLikelyToKeepUp == true)
+        else { cancelUpcoming(); return }
+        guard upcomingTask == nil,
+              let index = queue.entries.indices.dropFirst(queue.currentIndex + 1).first(where: { queue.entries[$0].url != nil }),
+              let url = queue.entries[index].url, ["file", "http", "https"].contains(url.scheme),
+              MediaHistoryStore.redactedSource(url) == url else { return }
+        let resolver = resolveCandidates
+        upcomingTask = Task(priority: .utility) { [weak self] in
+            guard let candidates = try? await resolver(url), !Task.isCancelled, let self,
+                  let source = try? MediaSelector.select(candidates, policy: self.conversionPolicy,
+                                                         preferQuality: self.preferQuality),
+                  !source.isLive, source.headers.isEmpty else { return }
+            var asset: AVURLAsset?
+            if source.url == url, !source.needsPreparationPipeline, source.hlsVariant == nil {
+                let direct = AVURLAsset(url: url)
+                guard (try? await direct.load(.isPlayable)) == true,
+                      (try? await direct.load(.duration).seconds.isFinite) == true else { return }
+                asset = direct
+            }
+            guard !Task.isCancelled else { return }
+            self.upcoming = Upcoming(index: index, url: url, candidates: candidates, asset: asset)
+        }
+    }
+
     private var queue: QueueState? {
         didSet {
             queueSnapshot = queue.map { queue in
@@ -1938,6 +1991,8 @@ final class PlaybackController: ObservableObject {
         if retainedAuthentication != nil { authenticatedMedia = nil }
         let retainedShare = originalSourceURL == url && (changingSource || retry || fallback != nil) ? sharePlayback : nil
         if retainedShare != nil { sharePlayback = nil }
+        let warmed = preservingQueue && recordHistory && upcoming?.url == url
+            && upcoming?.index == queue?.currentIndex && (upcoming?.expires ?? .now) > .now ? upcoming : nil
         resetItem(keepPlayerItem: true, preserveQueue: preservingQueue)
         if let staged {
             preparedMedia = staged.media
@@ -2009,7 +2064,8 @@ final class PlaybackController: ObservableObject {
                     try Task.checkCancellation()
                     guard self.generation == id else { return }
                     let candidates = try await HLSVideoEvidence.$discovery.withValue(discovery) {
-                        try await resolver(resolvedURL)
+                        if let warmed, resolvedURL == url { return warmed.candidates }
+                        return try await resolver(resolvedURL)
                     }
                     guard !Task.isCancelled, self.generation == id else { return }
                     self.sourceCandidates = candidates
@@ -2134,7 +2190,8 @@ final class PlaybackController: ObservableObject {
                 }
                 self.scheduleLoadTimeout(id: id)
                 self.refresh()
-                let asset = staged?.asset ?? AVURLAsset(url: playbackURL)
+                let cachedAsset = warmed?.asset?.url == playbackURL ? warmed?.asset : nil
+                let asset = staged?.asset ?? cachedAsset ?? AVURLAsset(url: playbackURL)
                 self.loadingAsset = asset
                 let playable = try await asset.load(.isPlayable)
                 if ProcessInfo.processInfo.environment["AIRTHROW_DIAGNOSE_HLS_VARIANTS"] == "1",
@@ -3003,6 +3060,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private func resetItem(keepPlayerItem: Bool = false, preserveQueue: Bool = false) {
+        cancelUpcoming()
         checkpointHistory(force: true)
         playbackHistoryID = nil
         lastHistoryCheckpoint = nil
@@ -3602,6 +3660,7 @@ final class PlaybackController: ObservableObject {
             snapshot = next
             if Self.shouldRefreshNowPlaying(previous, next) { updateNowPlaying() }
         }
+        warmNextIfNeeded()
         checkpointHistory()
         updateSleepActivity()
     }
