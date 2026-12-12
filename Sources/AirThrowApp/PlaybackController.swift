@@ -240,7 +240,10 @@ final class PlaybackController: ObservableObject {
     private var notifications: [NSObjectProtocol] = []
     private var timeObserver: Any?
     private var loadTask: Task<Void, Never>?
-    private var enhancementJob: UUID?
+    private var enhancementJob: (id: UUID, preferences: LoadPreferences)?
+    var requestedEnhancement: VideoEnhancement { enhancementJob?.preferences.enhancement ?? videoEnhancement }
+    var requestedImageRecognition: Bool { enhancementJob?.preferences.recognizeImageSubtitles ?? recognizeImageSubtitles }
+    var requestedOutput4K: Bool { enhancementJob?.preferences.enhancementOutput4K ?? enhancementOutput4K }
     private struct StagedEnhancement {
         let media: PreparedMedia
         let asset: AVURLAsset
@@ -1656,7 +1659,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private func cancelEnhancement() {
-        guard let id = enhancementJob else { return }
+        guard let id = enhancementJob?.id else { return }
         enhancementJob = nil
         drainingLoads[id]?.cancel()
     }
@@ -1689,7 +1692,7 @@ final class PlaybackController: ObservableObject {
                                   prepare: @escaping @Sendable (ResolvedSource) async throws -> PreparedMedia) {
         cancelEnhancement()
         let id = UUID()
-        enhancementJob = id
+        enhancementJob = (id, preferences)
         upscalerNote = nil
         refresh()
         drainingLoads[id] = Task { [weak self] in
@@ -1700,7 +1703,7 @@ final class PlaybackController: ObservableObject {
                 if let pending { drain(pending) }
                 relay?.stop()
                 drainingLoads[id] = nil
-                if enhancementJob == id { enhancementJob = nil; refresh() }
+                if enhancementJob?.id == id { enhancementJob = nil; refresh() }
             }
             do {
                 let candidates: [MediaCandidate]
@@ -1731,7 +1734,7 @@ final class PlaybackController: ObservableObject {
                     try await media.prepareSeek(at: position)
                 }
                 if let failure = media.productionFailure { throw failure }
-                guard enhancementJob == id, !Task.isCancelled, !ended, failure == nil,
+                guard enhancementJob?.id == id, !Task.isCancelled, !ended, failure == nil,
                       playbackRequested, playbackOutputAvailable else { return }
                 let staged = StagedEnhancement(media: media, asset: asset, relay: relay, trace: trace)
                 pending = nil; relay = nil; enhancementJob = nil
@@ -1739,7 +1742,7 @@ final class PlaybackController: ObservableObject {
                 startLoad(url, fallback: base, preservingQueue: queue != nil, titleOverride: title,
                           sourceChoice: sourceChoice, changingSource: true, preferences: preferences, staged: staged)
             } catch {
-                guard enhancementJob == id, !Task.isCancelled else { return }
+                guard enhancementJob?.id == id, !Task.isCancelled else { return }
                 upscalerNote = "Could not prepare the enhancement. The current video is unchanged."
                 notice = upscalerNote
             }

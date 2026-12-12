@@ -32,7 +32,7 @@ struct VideoMenuView: View {
     private var subtitleOptions: [SubtitleOptionSnapshot] { status.subtitleOptions ?? [] }
     private var enhancement: VideoEnhancement { status.videoEnhancement ?? .original }
     private var upscaler: VideoUpscaler { status.videoUpscaler ?? .automatic }
-    private var enhancementAction: EnhancementAction { .from(enhancement) }
+    private var enhancementAction: EnhancementAction { .from(controller.requestedEnhancement) }
     private var audioSelection: String { status.selectedAudioID ?? "" }
     private var subtitleSelection: String { status.selectedSubtitleID ?? "" }
 
@@ -94,9 +94,9 @@ struct VideoMenuView: View {
     }
     private var hasChanges: Bool {
         draftVideo != videoSelection || draftAction != enhancementAction
-            || (draftAction != .original && draftOutput4K != controller.enhancementOutput4K)
+            || (draftAction != .original && draftOutput4K != controller.requestedOutput4K)
             || draftProcessing != controller.audioProcessing
-            || draftRecognizeImages != controller.recognizeImageSubtitles
+            || draftRecognizeImages != controller.requestedImageRecognition
     }
     private var audioSummary: String {
         [draftAudioDelay == 0 ? nil : String(format: "%+.2f s", draftAudioDelay),
@@ -376,13 +376,13 @@ struct VideoMenuView: View {
     private func resetDraft() {
         draftVideo = videoSelection
         draftAction = enhancementAction
-        draftOutput4K = controller.enhancementOutput4K
+        draftOutput4K = controller.requestedOutput4K
         draftAudioDelay = controller.audioProcessing.delaySeconds
         draftNightMode = controller.audioProcessing.nightMode
-        draftRecognizeImages = controller.recognizeImageSubtitles
+        draftRecognizeImages = controller.requestedImageRecognition
         draftBinaural = controller.audioProcessing.binaural
         audioExpanded = controller.audioProcessing.isActive
-        subtitlesExpanded = controller.recognizeImageSubtitles || controller.externalSubtitles != nil
+        subtitlesExpanded = controller.requestedImageRecognition || controller.externalSubtitles != nil
         draftSourceIDs = sources.map(\.id)
     }
 

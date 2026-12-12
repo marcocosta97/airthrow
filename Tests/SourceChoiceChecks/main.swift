@@ -597,12 +597,16 @@ struct SourceChoiceChecks {
         try check(controller.player.currentItem === first && controller.player.currentTime().seconds > position
                   && controller.snapshot.state == .playing && controller.upscalerNote != nil,
                   "Failed staging interrupted the current video")
-        try controller.selectEnhancement(.upscale1080)
-        try controller.selectEnhancement(.original)
+        try controller.applyVideoOptions(sourceID: nil, enhancement: .upscale4K, output4K: true)
+        try check(controller.requestedEnhancement == .upscale4K && controller.requestedOutput4K
+                  && controller.snapshot.videoEnhancement == .original, "Options cannot distinguish pending from playing quality")
+        try controller.applyVideoOptions(sourceID: nil, enhancement: .original, output4K: false)
+        try check(controller.requestedEnhancement == .original, "Original did not cancel the pending choice")
         try await Task.sleep(for: .milliseconds(250))
         try check(controller.player.currentItem === first, "A cancelled enhancement replaced the original")
         try controller.applyVideoOptions(sourceID: nil, enhancement: .upscale1080, output4K: false,
                                          recognizeImageSubtitles: true)
+        try check(controller.requestedImageRecognition, "Pending OCR selection missing from options")
         let deadline = Date().addingTimeInterval(10)
         while controller.player.currentItem === first && Date() < deadline {
             try await Task.sleep(for: .milliseconds(25))
