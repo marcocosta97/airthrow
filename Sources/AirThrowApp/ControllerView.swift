@@ -334,7 +334,7 @@ struct ControllerView: View {
         HStack(spacing: 10) {
             if let queue = status.queue {
                 Button { perform { try controller.previous() } } label: { Image(systemName: "backward.end.fill") }
-                    .disabled(queue.currentIndex == 0 || busy)
+                    .disabled(!queue.canPrevious || busy)
                     .accessibilityLabel("Previous playlist item")
             }
             Button { perform { try controller.skip(by: -MenuModel.skipInterval) } } label: { Image(systemName: "gobackward.10") }
@@ -354,7 +354,7 @@ struct ControllerView: View {
                 .help("Forward 10 seconds (→)").accessibilityLabel("Forward 10 seconds")
             if let queue = status.queue {
                 Button { perform { try controller.next() } } label: { Image(systemName: "forward.end.fill") }
-                    .disabled(queue.currentIndex + 1 >= queue.items.count || busy)
+                    .disabled(!queue.canNext || busy)
                     .accessibilityLabel("Next playlist item")
             }
             Divider().frame(height: 16).padding(.horizontal, 2)

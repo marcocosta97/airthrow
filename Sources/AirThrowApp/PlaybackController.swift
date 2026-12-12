@@ -90,12 +90,38 @@ final class PlaybackController: ObservableObject {
     }
     private struct QueueState {
         let title: String
-        let entries: [PlaylistEntry]
+        var entries: [PlaylistEntry]
         let truncated: Bool
         var currentIndex: Int
         var skipped: Set<Int> = []
-        var hasPrevious: Bool { entries.prefix(currentIndex).reversed().contains { $0.url != nil } }
-        var hasNext: Bool { entries.dropFirst(currentIndex + 1).contains { $0.url != nil } }
+        var repeatMode: MPRepeatType = .off
+        var shuffled: [Int]?
+
+        mutating func append(_ entry: PlaylistEntry) {
+            shuffled?.append(entries.count)
+            entries.append(entry)
+        }
+
+        func adjacent(to index: Int, direction: Int) -> Int? {
+            let position = (shuffled?.firstIndex(of: index) ?? index) + direction
+            if entries.indices.contains(position) { return shuffled?[position] ?? position }
+            guard repeatMode == .all, !entries.isEmpty else { return nil }
+            let wrapped = direction > 0 ? 0 : entries.count - 1
+            return shuffled?[wrapped] ?? wrapped
+        }
+
+        func playable(_ direction: Int) -> Int? {
+            var index = currentIndex
+            for _ in entries.indices {
+                guard let next = adjacent(to: index, direction: direction) else { return nil }
+                if entries[next].url != nil { return next }
+                index = next
+            }
+            return nil
+        }
+
+        var hasPrevious: Bool { playable(-1) != nil }
+        var hasNext: Bool { playable(1) != nil }
     }
 
     @Published private(set) var player: AVPlayer
@@ -449,7 +475,7 @@ final class PlaybackController: ObservableObject {
               playbackOutputAvailable, Self.canWarmNext(snapshot, likelyToKeepUp: mediaItem?.isPlaybackLikelyToKeepUp == true)
         else { cancelUpcoming(); return }
         guard upcomingTask == nil,
-              let index = queue.entries.indices.dropFirst(queue.currentIndex + 1).first(where: { queue.entries[$0].url != nil }),
+              queue.repeatMode != .one, let index = queue.playable(1), index != queue.currentIndex,
               let url = queue.entries[index].url, ["file", "http", "https"].contains(url.scheme),
               MediaHistoryStore.redactedSource(url) == url else { return }
         let resolver = resolveCandidates
@@ -484,7 +510,7 @@ final class PlaybackController: ObservableObject {
                     items: queue.entries.indices.map { index in
                         QueueItemSnapshot(title: queue.entries[index].title,
                             state: index == queue.currentIndex ? .current : (queue.skipped.contains(index) ? .skipped : .pending))
-                    }, truncated: queue.truncated)
+                    }, truncated: queue.truncated, hasPrevious: queue.hasPrevious, hasNext: queue.hasNext)
             }
         }
     }
@@ -741,10 +767,8 @@ final class PlaybackController: ObservableObject {
             return
         }
         let entry = PlaylistEntry(url: url, title: Self.queueTitle(for: url))
-        if let queue {
-            self.queue = QueueState(title: queue.title, entries: queue.entries + [entry],
-                                     truncated: queue.truncated, currentIndex: queue.currentIndex,
-                                     skipped: queue.skipped)
+        if queue != nil {
+            queue?.append(entry)
         } else {
             guard snapshot.state != .idle, let current = originalSourceURL else {
                 loadSource(url, autoplay: true)
@@ -806,9 +830,8 @@ final class PlaybackController: ObservableObject {
 
     func enqueueShare(_ reference: URL, title: String) {
         let entry = PlaylistEntry(url: reference, title: title)
-        if let queue {
-            self.queue = QueueState(title: queue.title, entries: queue.entries + [entry], truncated: queue.truncated,
-                                   currentIndex: queue.currentIndex, skipped: queue.skipped)
+        if queue != nil {
+            queue?.append(entry)
         } else if let current = originalSourceURL, snapshot.state != .idle {
             self.queue = QueueState(title: "Queue", entries: [PlaylistEntry(url: current, title: self.title), entry],
                                    truncated: false, currentIndex: 0)
@@ -2358,12 +2381,13 @@ final class PlaybackController: ObservableObject {
                         }
                         self.ended = true
                         self.checkpointHistory(force: true, completed: true)
-                        let hasNext = self.queue?.hasNext == true
+                        let repeatCurrent = self.queue?.repeatMode == .one
+                        let hasNext = repeatCurrent || self.queue?.hasNext == true
                         if QueuePolicy.shouldAdvanceAfterEnd(hasPlayed: self.hasPlayed,
                             externalPlaybackActive: self.playbackOutputAvailable,
-                            isProbing: self.probing, hasNext: hasNext) {
-                            self.loadQueueItem(at: (self.queue?.currentIndex ?? -1) + 1,
-                                               direction: 1, autoplay: true)
+                            isProbing: self.probing, hasNext: hasNext), let queue = self.queue,
+                           let next = repeatCurrent ? queue.currentIndex : queue.adjacent(to: queue.currentIndex, direction: 1) {
+                            self.loadQueueItem(at: next, direction: 1, autoplay: true)
                         } else if self.queue != nil {
                             self.ended = true
                             self.playbackRequested = false
@@ -2621,21 +2645,46 @@ final class PlaybackController: ObservableObject {
         refresh()
     }
 
+    var repeatMode: MPRepeatType { queue?.repeatMode ?? .off }
+    var shuffleEnabled: Bool { queue?.shuffled != nil }
+
+    @discardableResult
+    func setRepeat(_ mode: MPRepeatType) -> MPRemoteCommandHandlerStatus {
+        guard queue != nil, [.off, .one, .all].contains(mode) else { return .commandFailed }
+        cancelUpcoming()
+        queue?.repeatMode = mode
+        refresh()
+        updateNowPlaying()
+        return .success
+    }
+
+    @discardableResult
+    func setShuffle(_ mode: MPShuffleType) -> MPRemoteCommandHandlerStatus {
+        guard let queue, mode == .off || mode == .items else { return .commandFailed }
+        guard shuffleEnabled != (mode == .items) else { return .success }
+        cancelUpcoming()
+        self.queue?.shuffled = mode == .items
+            ? [queue.currentIndex] + queue.entries.indices.filter { $0 != queue.currentIndex }.shuffled() : nil
+        refresh()
+        updateNowPlaying()
+        return .success
+    }
+
     func previous() throws {
-        guard let queue, queue.hasPrevious else {
+        guard let queue, queue.hasPrevious, let index = queue.adjacent(to: queue.currentIndex, direction: -1) else {
             throw AppFailure(.unsupportedOperation, "There is no previous playlist item.")
         }
         let autoplay = autoplayVideos || replacementAutoplay
-        loadQueueItem(at: queue.currentIndex - 1, direction: -1, autoplay: autoplay,
+        loadQueueItem(at: index, direction: -1, autoplay: autoplay,
                       waitForReceiver: autoplayVideos && !playbackOutputAvailable)
     }
 
     func next() throws {
-        guard let queue, queue.hasNext else {
+        guard let queue, queue.hasNext, let index = queue.adjacent(to: queue.currentIndex, direction: 1) else {
             throw AppFailure(.unsupportedOperation, "There is no next playlist item.")
         }
         let autoplay = autoplayVideos || replacementAutoplay
-        loadQueueItem(at: queue.currentIndex + 1, direction: 1, autoplay: autoplay,
+        loadQueueItem(at: index, direction: 1, autoplay: autoplay,
                       waitForReceiver: autoplayVideos && !playbackOutputAvailable)
     }
 
@@ -2658,7 +2707,7 @@ final class PlaybackController: ObservableObject {
         while attempts > 0, queue.entries.indices.contains(index), queue.entries[index].url == nil {
             queue.skipped.insert(index)
             skippedTitles.append(queue.entries[index].title)
-            index += direction
+            index = queue.adjacent(to: index, direction: direction) ?? -1
             attempts -= 1
         }
         guard attempts > 0, queue.entries.indices.contains(index), let url = queue.entries[index].url else {
@@ -3232,7 +3281,7 @@ final class PlaybackController: ObservableObject {
            var queue, queueAttemptsRemaining > 1 {
             queue.skipped.insert(queue.currentIndex)
             let failedTitle = queue.entries[queue.currentIndex].title
-            let nextIndex = queue.currentIndex + queueDirection
+            let nextIndex = queue.adjacent(to: queue.currentIndex, direction: queueDirection) ?? -1
             self.queue = queue
             notice = "Skipped “\(failedTitle)” because it could not be played."
             loadQueueItem(at: nextIndex, direction: queueDirection, autoplay: replacementAutoplay,
@@ -3857,6 +3906,16 @@ final class PlaybackController: ObservableObject {
 
     private func installRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
+        let repeatTarget = center.changeRepeatModeCommand.addTarget { [weak self] event in
+            guard let mode = (event as? MPChangeRepeatModeCommandEvent)?.repeatType else { return .commandFailed }
+            return Self.onMain { self?.setRepeat(mode) ?? .commandFailed }
+        }
+        remoteTargets.append((center.changeRepeatModeCommand, repeatTarget))
+        let shuffleTarget = center.changeShuffleModeCommand.addTarget { [weak self] event in
+            guard let mode = (event as? MPChangeShuffleModeCommandEvent)?.shuffleType else { return .commandFailed }
+            return Self.onMain { self?.setShuffle(mode) ?? .commandFailed }
+        }
+        remoteTargets.append((center.changeShuffleModeCommand, shuffleTarget))
         let rateCommand = center.changePlaybackRateCommand
         let rateTarget = rateCommand.addTarget { [weak self] event in
             guard let rate = (event as? MPChangePlaybackRateCommandEvent)?.playbackRate else { return .commandFailed }
@@ -4039,6 +4098,10 @@ final class PlaybackController: ObservableObject {
             !nowPlayingLanguages.selectableEntries(in: $0).isEmpty
         } == true
         center.disableLanguageOptionCommand.isEnabled = canSelectLanguage && nowPlayingLanguages.entries.contains { $0.group.allowsEmptySelection }
+        center.changeRepeatModeCommand.isEnabled = queue != nil
+        center.changeRepeatModeCommand.currentRepeatType = repeatMode
+        center.changeShuffleModeCommand.isEnabled = (queue?.entries.count ?? 0) > 1
+        center.changeShuffleModeCommand.currentShuffleType = shuffleEnabled ? .items : .off
         center.previousTrackCommand.isEnabled = queue?.hasPrevious == true
         center.nextTrackCommand.isEnabled = queue?.hasNext == true
         let info = MPNowPlayingInfoCenter.default()

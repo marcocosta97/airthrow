@@ -293,7 +293,19 @@ struct SystemPlaybackChecks {
         try playlist.next()
         try await wait("reuse native item") { playlist.refresh(); return queuePlayer.currentItem === successor }
         try check(queuePlayer.items().count == 1 && playlist.snapshot.queue?.currentIndex == 1, "Queue advanced twice")
+        try check(playlist.setRepeat(.all) == .success && playlist.snapshot.queue?.canNext == true,
+                  "Repeat All did not wrap")
+        try check(playlist.setRepeat(.off) == .success && playlist.snapshot.queue?.canNext == false,
+                  "Repeat Off kept wrapping")
+        try check(playlist.setShuffle(.items) == .success && playlist.snapshot.queue?.canNext == true
+                  && playlist.snapshot.queue?.canPrevious == false && playlist.setShuffle(.collections) == .commandFailed,
+                  "Shuffle did not anchor the current item")
+        try playlist.next()
+        try await wait("shuffle traversal") { playlist.refresh(); return playlist.snapshot.queue?.currentIndex == 0 }
+        try check(playlist.snapshot.queue?.canNext == false && playlist.snapshot.queue?.canPrevious == true,
+                  "Shuffle repeated an item")
         playlist.stop()
+        try check(!playlist.shuffleEnabled && playlist.setRepeat(.one) == .commandFailed, "Modes survived Stop")
         print("PASS native next item reuse and controlled queue advance")
 
         let livePlayer = MutedLivePlayer()

@@ -436,7 +436,14 @@ public struct PlaybackQueueSnapshot: Codable, Sendable, Equatable {
     public let currentIndex: Int
     public let items: [QueueItemSnapshot]
     public let truncated: Bool
-    public init(title: String, currentIndex: Int, items: [QueueItemSnapshot], truncated: Bool) {
+    private let hasPrevious: Bool?
+    private let hasNext: Bool?
+    public var canPrevious: Bool { hasPrevious ?? (currentIndex > 0) }
+    public var canNext: Bool { hasNext ?? (currentIndex + 1 < items.count) }
+    public init(title: String, currentIndex: Int, items: [QueueItemSnapshot], truncated: Bool,
+                hasPrevious: Bool? = nil, hasNext: Bool? = nil) {
+        self.hasPrevious = hasPrevious
+        self.hasNext = hasNext
         self.title = title
         self.currentIndex = currentIndex
         self.items = items
@@ -960,8 +967,8 @@ public enum MenuModel {
     public static func elements(for snapshot: PlaybackSnapshot) -> [MenuElement] {
         let playlist = snapshot.queue.map {
             MenuPlaylistControls(
-                canPrevious: !PlaybackPolicy.isBusy(snapshot) && $0.currentIndex > 0,
-                canNext: !PlaybackPolicy.isBusy(snapshot) && $0.currentIndex + 1 < $0.items.count
+                canPrevious: !PlaybackPolicy.isBusy(snapshot) && $0.canPrevious,
+                canNext: !PlaybackPolicy.isBusy(snapshot) && $0.canNext
             )
         }
         let controls = MenuControlState(

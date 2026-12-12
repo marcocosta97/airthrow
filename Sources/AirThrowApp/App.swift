@@ -571,10 +571,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             return PlaybackPolicy.canSkip(status, by: MenuModel.skipInterval, position: controller.pendingSeek)
         case .previous:
             guard let queue = status.queue else { return false }
-            return queue.currentIndex > 0 && !PlaybackPolicy.isBusy(status)
+            return queue.canPrevious && !PlaybackPolicy.isBusy(status)
         case .next:
             guard let queue = status.queue else { return false }
-            return queue.currentIndex + 1 < queue.items.count && !PlaybackPolicy.isBusy(status)
+            return queue.canNext && !PlaybackPolicy.isBusy(status)
         case .showController, .quit:
             return true
         }
