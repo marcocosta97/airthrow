@@ -78,6 +78,10 @@ struct VideoPlaylistControllerChecks {
         precondition(!controller.videoPlaylistEntryAvailable(entries[0]))
         try controller.loadVideoPlaylist(first)
         precondition(controller.snapshot.queue?.items.filter { $0.state == .skipped }.count == 1)
+        rejected { try controller.selectQueueItem(at: 1) }
+        rejected { try controller.next() }
+        precondition(controller.snapshot.state == .loading && controller.snapshot.queue?.currentIndex == 0)
+        print("PASS unavailable trailing row and Next preserve the active load")
         controller.stop()
         controller.removeHistoryEntry(entries[1].historyID)
         rejected { try controller.loadVideoPlaylist(first) }

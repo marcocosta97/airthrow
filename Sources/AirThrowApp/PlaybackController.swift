@@ -93,6 +93,8 @@ final class PlaybackController: ObservableObject {
         let truncated: Bool
         var currentIndex: Int
         var skipped: Set<Int> = []
+        var hasPrevious: Bool { entries.prefix(currentIndex).reversed().contains { $0.url != nil } }
+        var hasNext: Bool { entries.dropFirst(currentIndex + 1).contains { $0.url != nil } }
     }
 
     let player: AVPlayer
@@ -2165,7 +2167,7 @@ final class PlaybackController: ObservableObject {
                         }
                         self.ended = true
                         self.checkpointHistory(force: true, completed: true)
-                        let hasNext = self.queue.map { $0.currentIndex + 1 < $0.entries.count } ?? false
+                        let hasNext = self.queue?.hasNext == true
                         if QueuePolicy.shouldAdvanceAfterEnd(hasPlayed: self.hasPlayed,
                             externalPlaybackActive: self.playbackOutputAvailable,
                             isProbing: self.probing, hasNext: hasNext) {
@@ -2426,7 +2428,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func previous() throws {
-        guard let queue, queue.currentIndex > 0 else {
+        guard let queue, queue.hasPrevious else {
             throw AppFailure(.unsupportedOperation, "There is no previous playlist item.")
         }
         let autoplay = autoplayVideos || replacementAutoplay
@@ -2435,7 +2437,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func next() throws {
-        guard let queue, queue.currentIndex + 1 < queue.entries.count else {
+        guard let queue, queue.hasNext else {
             throw AppFailure(.unsupportedOperation, "There is no next playlist item.")
         }
         let autoplay = autoplayVideos || replacementAutoplay
@@ -2444,10 +2446,10 @@ final class PlaybackController: ObservableObject {
     }
 
     func selectQueueItem(at index: Int) throws {
-        guard let queue, queue.entries.indices.contains(index) else {
+        guard let queue, queue.entries.indices.contains(index), queue.entries[index].url != nil else {
             throw AppFailure(.invalidRequest, "This queue item is no longer available.")
         }
-        if index == queue.currentIndex { return }
+        if index == queue.currentIndex, snapshot.state != .idle { return }
         let autoplay = autoplayVideos || replacementAutoplay
         loadQueueItem(at: index, direction: index < queue.currentIndex ? -1 : 1, autoplay: autoplay,
                       waitForReceiver: autoplayVideos && !playbackOutputAvailable)
@@ -3770,8 +3772,8 @@ final class PlaybackController: ObservableObject {
             !nowPlayingLanguages.selectableEntries(in: $0).isEmpty
         } == true
         center.disableLanguageOptionCommand.isEnabled = canSelectLanguage && nowPlayingLanguages.entries.contains { $0.group.allowsEmptySelection }
-        center.previousTrackCommand.isEnabled = queue.map { $0.currentIndex > 0 } ?? false
-        center.nextTrackCommand.isEnabled = queue.map { $0.currentIndex + 1 < $0.entries.count } ?? false
+        center.previousTrackCommand.isEnabled = queue?.hasPrevious == true
+        center.nextTrackCommand.isEnabled = queue?.hasNext == true
         let info = MPNowPlayingInfoCenter.default()
         if hasItem {
             var metadata: [String: Any] = [MPMediaItemPropertyTitle: title,

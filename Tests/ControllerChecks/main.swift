@@ -254,9 +254,17 @@ struct ControllerChecks {
         try queueController.selectQueueItem(at: 2)
         try await waitForQueue(2)
         try check(queueController.player.rate == 0, "Queue row selection changed paused playback intent")
-        try queueController.selectQueueItem(at: 0)
-        try check(queueController.snapshot.queue?.items[0].state == .skipped && queueController.player.currentItem == nil,
-                  "Selected unavailable item was not skipped safely")
+        let retainedItem = queueController.player.currentItem
+        do { try queueController.selectQueueItem(at: 0); try check(false, "Unavailable item was accepted") }
+        catch let error as AppFailure { try check(error.code == .invalidRequest, "Unavailable item had the wrong error") }
+        try check(retainedItem != nil && queueController.player.currentItem === retainedItem
+                  && queueController.snapshot.queue?.currentIndex == 2 && queueController.snapshot.queue?.items[0].state == .skipped,
+                  "Selecting an unavailable item replaced the current player item")
+        try queueController.previous()
+        try await waitForQueue(1)
+        do { try queueController.previous(); try check(false, "Unavailable previous item was accepted") }
+        catch let error as AppFailure { try check(error.code == .unsupportedOperation, "Wrong previous error") }
+        try check(queueController.snapshot.state == .awaitingReceiver, "Previous unloaded the first playable item")
         do { try queueController.selectQueueItem(at: 99); try check(false, "Invalid queue index was accepted") }
         catch let error as AppFailure { try check(error.code == .invalidRequest, "Invalid queue index had the wrong error") }
         queueController.stop()
