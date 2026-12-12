@@ -418,6 +418,18 @@ public struct QueueItemSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+public struct PlaybackQueueSummary: Codable, Sendable, Equatable {
+    public let title: String
+    public let currentIndex: Int
+    public let count: Int
+
+    public init(_ queue: PlaybackQueueSnapshot) {
+        title = queue.title
+        currentIndex = queue.currentIndex
+        count = queue.items.count
+    }
+}
+
 public struct PlaybackQueueSnapshot: Codable, Sendable, Equatable {
     public let title: String
     /// Zero-based index of the current entry.
@@ -527,6 +539,8 @@ public struct PlaybackSnapshot: Codable, Sendable, Equatable {
     public var diagnostics: PlaybackDiagnostics?
     /// Present while a playlist owns the shared playback session.
     public var queue: PlaybackQueueSnapshot?
+    /// Replaces the full queue only when it would exceed the command reply limit.
+    public var queueSummary: PlaybackQueueSummary?
     /// Session-scoped opaque choices. Never contains source URLs or headers.
     public var sources: [SourceOptionSnapshot]?
     /// nil means automatic selection; explicit IDs expire when the item changes.

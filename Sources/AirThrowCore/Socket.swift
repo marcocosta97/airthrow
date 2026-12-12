@@ -107,6 +107,21 @@ public enum LocalSocket {
         return try JSONDecoder().decode(Response.self, from: readLine(fd, limit: maxReplyBytes))
     }
 
+    static func encodeReply(_ reply: Response) throws -> Data {
+        let encoder = JSONEncoder()
+        guard var status = reply.status, let queue = status.queue else { return try encoder.encode(reply) }
+        // Even an empty title requires at least 30 bytes of JSON per item.
+        if queue.items.count <= maxReplyBytes / 30 {
+            let data = try encoder.encode(reply)
+            if data.count <= maxReplyBytes { return data }
+        }
+        status.queueSummary = PlaybackQueueSummary(queue)
+        status.queue = nil
+        let compact = reply.error.map { Response(error: $0, status: status) }
+            ?? Response(message: reply.message, pending: reply.pending, status: status)
+        return try encoder.encode(compact)
+    }
+
     static func unavailable(_ message: String) -> AppFailure { AppFailure(.appUnavailable, message) }
 }
 
@@ -164,7 +179,7 @@ public final class CommandServer: @unchecked Sendable {
                         guard box.semaphore.wait(timeout: .now() + 2) == .success, let reply = box.get() else {
                             throw LocalSocket.unavailable("AirThrow did not respond in time.")
                         }
-                        try LocalSocket.writeLine(JSONEncoder().encode(reply), to: client, limit: LocalSocket.maxReplyBytes)
+                        try LocalSocket.writeLine(LocalSocket.encodeReply(reply), to: client, limit: LocalSocket.maxReplyBytes)
                     } catch {
                         let failure = error as? AppFailure ?? AppFailure(.invalidRequest, "Invalid command JSON.")
                         if let data = try? JSONEncoder().encode(Response(error: failure)) {

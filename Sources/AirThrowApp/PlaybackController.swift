@@ -403,7 +403,18 @@ final class PlaybackController: ObservableObject {
     // AVPlayer can briefly report paused during an active AirPlay session.
     // Keep idle sleep prevention tied to the requested session, not that sample.
     private var playbackRequested = false
-    private var queue: QueueState?
+    private var queueSnapshot: PlaybackQueueSnapshot?
+    private var queue: QueueState? {
+        didSet {
+            queueSnapshot = queue.map { queue in
+                PlaybackQueueSnapshot(title: queue.title, currentIndex: queue.currentIndex,
+                    items: queue.entries.indices.map { index in
+                        QueueItemSnapshot(title: queue.entries[index].title,
+                            state: index == queue.currentIndex ? .current : (queue.skipped.contains(index) ? .skipped : .pending))
+                    }, truncated: queue.truncated)
+            }
+        }
+    }
     private var queueDirection = 1
     private var queueAttemptsRemaining = 0
     private var playWhenReady = false
@@ -3413,13 +3424,7 @@ final class PlaybackController: ObservableObject {
         next.videoEnhancement = (mediaItem == nil && !loading && failure == nil) ? nil : videoEnhancement
         next.videoUpscaler = next.videoEnhancement == nil ? nil : videoUpscaler
         next.hasAudio = hasAudio
-        if let queue {
-            next.queue = PlaybackQueueSnapshot(title: queue.title, currentIndex: queue.currentIndex,
-                items: queue.entries.indices.map { index in
-                    QueueItemSnapshot(title: queue.entries[index].title,
-                        state: index == queue.currentIndex ? .current : (queue.skipped.contains(index) ? .skipped : .pending))
-                }, truncated: queue.truncated)
-        }
+        next.queue = queueSnapshot
         next.duration = preparedMedia?.sourceDuration ?? item.flatMap { finite($0.duration.seconds) }
             ?? (pendingResumePosition != nil ? loadPreferences?.resumeDuration : nil)
         next.preparedRanges = loading || failure != nil ? nil : preparedMedia?.readyRanges

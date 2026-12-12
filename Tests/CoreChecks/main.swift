@@ -579,6 +579,31 @@ let tests: [(String, () throws -> Void)] = [
         try check(LocalSocket.send(Request(.status), path: widePath).message.count == body.count,
                   "Status reply over 32 KB was rejected")
     }),
+    ("socket preserves command results and position for oversized queues", {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ap-queue-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("control.sock").path
+        let server = CommandServer(path: path)
+        try server.start { request, reply in
+            let count = request.command == .show ? 2 : 1200
+            var status = PlaybackSnapshot()
+            status.queue = PlaybackQueueSnapshot(title: "Queue", currentIndex: count - 1,
+                items: (0..<count).map { QueueItemSnapshot(title: String(repeating: "x", count: 200),
+                    state: $0 == count - 1 ? .current : .pending) }, truncated: false)
+            if request.command == .next { reply(Response(error: AppFailure(.unsupportedOperation, "At end"), status: status)) }
+            else { reply(Response(message: "Loading", pending: true, status: status)) }
+        }
+        defer { server.stop() }
+        let small = try LocalSocket.send(Request(.show), path: path)
+        try check(small.status?.queue?.items.count == 2 && small.status?.queueSummary == nil, "Short queue lost detail")
+        let large = try LocalSocket.send(Request(.status), path: path)
+        try check(large.ok && large.pending && large.message == "Loading" && large.status?.queue == nil
+                  && large.status?.queueSummary?.count == 1200 && large.status?.queueSummary?.currentIndex == 1199,
+                  "Large queue lost position or command result")
+        let failure = try LocalSocket.send(Request(.next), path: path)
+        try check(failure.error?.code == .unsupportedOperation && failure.status?.queueSummary?.count == 1200,
+                  "Large queue masked the command error")
+    }),
     ("socket restart releases ownership", {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ap-restart-\(UUID().uuidString.prefix(8))")
         defer { try? FileManager.default.removeItem(at: directory) }

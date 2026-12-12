@@ -113,9 +113,9 @@ struct AirThrowCLI {
             if let hasAudio = status.hasAudio {
                 print(hasAudio ? "Audio track: detected" : "Audio track: not detected; try a link that includes audio")
             }
-            if let queue = status.queue {
+            if let queue = status.queueSummary ?? status.queue.map(PlaybackQueueSummary.init) {
                 print("Playlist: \(queue.title)")
-                print("Item: \(queue.currentIndex + 1)/\(queue.items.count)")
+                print("Item: \(queue.currentIndex + 1)/\(queue.count)")
             }
             if let error = status.error { print("Playback error: \(error)") }
         } else { print(response.message) }
