@@ -289,6 +289,10 @@ struct SystemPlaybackChecks {
         try await wait("queue ready") { playlist.refresh(); return playlist.snapshot.state == .ready }
         try playlist.play()
         try await wait("one native successor") { playlist.refresh(); return queuePlayer.items().count == 2 }
+        playlist.pause()
+        try await wait("pause evicts staged media") { playlist.refresh(); return queuePlayer.items().count == 1 }
+        try playlist.play()
+        try await wait("resume staging") { playlist.refresh(); return queuePlayer.items().count == 2 }
         let successor = queuePlayer.items()[1]
         try playlist.next()
         try await wait("reuse native item") { playlist.refresh(); return queuePlayer.currentItem === successor }
@@ -304,6 +308,21 @@ struct SystemPlaybackChecks {
         try await wait("shuffle traversal") { playlist.refresh(); return playlist.snapshot.queue?.currentIndex == 0 }
         try check(playlist.snapshot.queue?.canNext == false && playlist.snapshot.queue?.canPrevious == true,
                   "Shuffle repeated an item")
+        try await wait("shuffle playback") { playlist.refresh(); return playlist.snapshot.state == .playing }
+        playlist.setRepeat(.one)
+        let original = queuePlayer.currentItem
+        try playlist.seek(playlist.snapshot.duration! - 1)
+        try await wait("repeat current after natural end") {
+            playlist.refresh()
+            return queuePlayer.currentItem !== original && playlist.snapshot.state == .playing
+        }
+        try check(playlist.snapshot.queue?.currentIndex == 0, "Repeat One advanced the shuffled queue")
+        playlist.setRepeat(.all)
+        try playlist.seek(playlist.snapshot.duration! - 1)
+        try await wait("wrap shuffled queue after natural end") {
+            playlist.refresh()
+            return playlist.snapshot.queue?.currentIndex == 1 && playlist.snapshot.state == .playing
+        }
         playlist.stop()
         try check(!playlist.shuffleEnabled && playlist.setRepeat(.one) == .commandFailed, "Modes survived Stop")
         print("PASS native next item reuse and controlled queue advance")

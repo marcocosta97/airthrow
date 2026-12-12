@@ -647,6 +647,7 @@ final class PlaybackController: ObservableObject {
 
     private func recoverFailedPlayer() {
         let wasWaiting = waitingScreen.isActive
+        cancelUpcoming()
         detachPlayer()
         waitingScreen.stop()
         player.isMuted = true
@@ -3288,6 +3289,8 @@ final class PlaybackController: ObservableObject {
                           attemptsRemaining: queueAttemptsRemaining - 1)
             return
         }
+        heldSeek?.cancel()
+        cancelUpcoming()
         let restoreWaitingScreen = !localDebugPlayback && showReceiverWaitingScreen && keepReceiverOnFailure
         captureLivePipeline()
         var terminalDiagnostics = snapshot.diagnostics ?? PlaybackDiagnostics()
@@ -3485,6 +3488,7 @@ final class PlaybackController: ObservableObject {
                 observedPlaying = true
                 playbackRequested = true
             } else if observedPlaying, player.timeControlStatus == .paused, player.rate == 0 {
+                heldSeek?.cancel()
                 observedPlaying = false
                 playWhenReady = false
                 replacementPlayTask?.cancel()
