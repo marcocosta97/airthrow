@@ -2338,6 +2338,7 @@ final class PlaybackController: ObservableObject {
                     Task { @MainActor in
                         guard let self, self.generation == id, self.mediaItem === item else { return }
                         self.refresh()
+                        self.updateNowPlaying()
                     }
                 })
                 self.mediaItem = item
@@ -3884,6 +3885,11 @@ final class PlaybackController: ObservableObject {
         return DispatchQueue.main.sync { action() }
     }
 
+    var nowPlayingRate: Float {
+        snapshot.state == .playing && player.timeControlStatus == .playing && !probing && !probeRestoring
+            && pendingSeek == nil ? player.rate : 0
+    }
+
     private func updateNowPlaying() {
         guard integratesWithSystemPlayback else { return }
         let center = MPRemoteCommandCenter.shared()
@@ -3907,7 +3913,7 @@ final class PlaybackController: ObservableObject {
         if hasItem {
             var metadata: [String: Any] = [MPMediaItemPropertyTitle: title,
                 MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
-                MPNowPlayingInfoPropertyPlaybackRate: (probing || probeRestoring) ? 0 : player.rate,
+                MPNowPlayingInfoPropertyPlaybackRate: nowPlayingRate,
                 MPNowPlayingInfoPropertyIsLiveStream: snapshot.isLive]
             if let position = snapshot.position { metadata[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position }
             if let duration = snapshot.duration { metadata[MPMediaItemPropertyPlaybackDuration] = duration }

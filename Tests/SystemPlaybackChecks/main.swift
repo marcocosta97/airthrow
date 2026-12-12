@@ -110,6 +110,12 @@ struct SystemPlaybackChecks {
         controller.refresh()
         try await Task.sleep(for: .milliseconds(1250))
         try check(player.rate == 0 && controller.snapshot.state == .paused, "Play retry overrode a receiver pause")
+        try check(controller.nowPlayingRate == 0, "Now Playing clock advanced while paused")
+        try controller.play()
+        try check(controller.nowPlayingRate == 1, "Now Playing clock did not resume")
+        try controller.seek(1)
+        try check(controller.nowPlayingRate == 0, "Now Playing clock advanced during a seek")
+        try await wait { controller.refresh(); return controller.pendingSeek == nil }
         controller.pause()
         player.external = false
         controller.refresh()
