@@ -90,7 +90,6 @@ struct ControllerWindowView: View {
                 Image(systemName: "gearshape")
             }
             .toggleStyle(.button)
-            .help(presentation.settingsVisible ? "Leave Settings" : "Settings")
             .accessibilityLabel(presentation.settingsVisible ? "Leave Settings" : "Settings")
         }
     }
@@ -192,10 +191,6 @@ struct ControllerView: View {
     /// single-file source. The item is still shown after a failure so the
     /// enhancement can be reverted without retyping the URL.
     private var showsVideoMenu: Bool { status.state != .idle && status.receiverWaiting != true }
-    private var activeEnhancement: VideoEnhancement? {
-        guard let value = status.videoEnhancement, value != .original else { return nil }
-        return value
-    }
     private var playbackDetail: String {
         var parts: [String] = []
         if status.preparationInProgress == true, let speed = status.preparationSpeed,
@@ -211,12 +206,9 @@ struct ControllerView: View {
     private var playbackDetailHelp: String {
         if status.preparationInProgress == true {
             if let speed = status.preparationSpeed, speed > 0, speed < 1 {
-                return "Preparation is slower than playback. If buffering continues, try a lower resolution or turn off enhancement."
+                return "Preparation is falling behind.\nLower quality or disable enhancement."
             }
-            return "This Mac is preparing more video."
-        }
-        if let activeEnhancement {
-            return "\(activeEnhancement.label): prepared on this Mac. Changing it resumes at the current position. 4K needs a compatible receiver."
+            return "At 1×, preparation keeps pace with playback."
         }
         return status.playbackPath?.explanation ?? "Inspected source resolution"
     }
@@ -268,7 +260,6 @@ struct ControllerView: View {
                     .lineLimit(limit)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-                    .help(status.title)
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(status.localPlaybackActive == true ? "Local debug · \(playbackStateLabel)" : playbackStateLabel)
@@ -344,7 +335,7 @@ struct ControllerView: View {
             if let queue = status.queue {
                 Button { perform { try controller.previous() } } label: { Image(systemName: "backward.end.fill") }
                     .disabled(queue.currentIndex == 0 || busy)
-                    .help("Previous playlist item").accessibilityLabel("Previous playlist item")
+                    .accessibilityLabel("Previous playlist item")
             }
             Button { perform { try controller.skip(by: -MenuModel.skipInterval) } } label: { Image(systemName: "gobackward.10") }
                 .disabled(!PlaybackPolicy.canSkip(status, by: -MenuModel.skipInterval, position: controller.pendingSeek))
@@ -364,7 +355,7 @@ struct ControllerView: View {
             if let queue = status.queue {
                 Button { perform { try controller.next() } } label: { Image(systemName: "forward.end.fill") }
                     .disabled(queue.currentIndex + 1 >= queue.items.count || busy)
-                    .help("Next playlist item").accessibilityLabel("Next playlist item")
+                    .accessibilityLabel("Next playlist item")
             }
             Divider().frame(height: 16).padding(.horizontal, 2)
             Button { controller.stop() } label: { Image(systemName: "stop.fill") }
@@ -396,7 +387,6 @@ struct ControllerView: View {
                     controller.clearIPTVImportError()
                 } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain)
-                    .help("Dismiss message")
                     .accessibilityLabel("Dismiss message")
             }
             .foregroundStyle(status.error == nil ? Color.secondary : Color.primary)
@@ -465,7 +455,6 @@ private struct PlaybackTimeline: View {
                 .accessibilityLabel("Playback position")
                 .accessibilityValue(controller.positionLabel(scrubbingTo: scrubbing ? scrub : nil))
                 .accessibilityHint(progressHelp)
-                .help(progressHelp)
                 if PlaybackPolicy.canSeek(status), let time = scrubbing ? scrub : hoverTime {
                     TimelinePreviewBubble(previews: controller.timelinePreviews,
                         time: status.isLive ? LivePolicy.positionLabel(status, position: time) : PlaybackFormat.time(time),

@@ -41,11 +41,10 @@ struct IPTVPanel: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             if let catalog = controller.iptvCatalog {
                 HStack(spacing: 8) {
-                    Text(displayTitle).font(.headline).lineLimit(1).help(displayTitle)
+                    Text(displayTitle).font(.headline).lineLimit(1)
                     Spacer(minLength: 8)
                     Button("Remove") { controller.removeSelectedIPTVPlaylist() }
                         .controlSize(.small)
-                        .help("Remove this playlist from the library")
                         .accessibilityLabel("Remove \(displayTitle)")
                 }
                 .padding(.horizontal, 12)
@@ -60,7 +59,7 @@ struct IPTVPanel: View, Equatable {
                     Text(channelSummary(catalog))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .help(importDetails(catalog))
+                        .accessibilityHint(importDetails(catalog))
                 }.padding(.horizontal, 12).padding(.bottom, 10)
                 Divider()
                 if visible.isEmpty {
@@ -167,7 +166,6 @@ struct ChannelList: View, Equatable {
                 }
                 .libraryRowStyle()
                 .tag(channel.id)
-                .help("Load \(channel.name). Active TV playback continues; paused playback stays paused.")
                 .accessibilityElement(children: .combine)
                 .accessibilityValue(selectedID == channel.id ? "Current channel" : "")
             }

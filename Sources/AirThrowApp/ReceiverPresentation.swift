@@ -19,7 +19,6 @@ struct ReceiverToolbarTitle: View {
             .foregroundStyle(connecting ? Color.secondary : Color.primary)
             .accessibilityLabel("AirPlay receiver")
             .accessibilityValue(label)
-            .help(connecting ? "Connecting to the AirPlay receiver" : "AirPlay connected")
     }
 }
 
@@ -30,17 +29,9 @@ struct ReceiverToolbarButton: View {
     var body: some View {
         ReceiverRoutePicker(controller: controller)
             .disabled(controller.localDebugPlayback)
-            .help(help)
+            .help(connection.phase == .connected ? "Change AirPlay receiver" : "Choose AirPlay receiver")
             .accessibilityLabel("AirPlay receiver")
             .accessibilityValue(connection.phase.rawValue)
-    }
-
-    private var help: String {
-        switch connection.phase {
-        case .connected: "AirPlay connected — change receiver"
-        case .connecting: "Connecting to the AirPlay receiver"
-        case .idle: "Choose an AirPlay receiver"
-        }
     }
 }
 

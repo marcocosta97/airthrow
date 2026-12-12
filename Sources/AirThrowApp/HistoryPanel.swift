@@ -12,7 +12,7 @@ struct InspectorHeader: View {
             HStack {
                 if let back {
                     Button(action: back) { Label("History", systemImage: "chevron.left") }
-                        .buttonStyle(.plain).help("Back to history").accessibilityLabel("Back to history")
+                        .buttonStyle(.plain).accessibilityLabel("Back to history")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -38,7 +38,7 @@ struct HistoryPanel: View {
                     }
                     Button("Clear History", role: .destructive) { confirmClear = true }
                         .disabled(!controller.recentPlaybackHistory.contains(where: { !$0.isPinned }))
-                        .help("Remove unpinned recent videos; saved playlist sources are kept")
+                        .help("Keeps pinned and saved playlist videos.")
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "ellipsis")
@@ -65,7 +65,7 @@ struct HistoryPanel: View {
                             LibraryItemLabel(title: entry.title,
                                 subtitle: entry.url.scheme == "airthrow-share" ? "Network share" : entry.kind == .xtream ? "Xtream · \(entry.location)" : entry.kind == .iptv ? "Channel playlist · \(entry.location)" : entry.location,
                                 kind: entry.kind, isPinned: entry.isPinned)
-                        }.buttonStyle(.plain).help("Open \(entry.title)").accessibilityLabel("Open \(entry.title)")
+                        }.buttonStyle(.plain).accessibilityLabel("Open \(entry.title)")
                             .accessibilityValue(entry.isPinned ? "Pinned" : "")
                             .accessibilityAction(named: Text("Remove from History")) { controller.removeHistoryEntry(entry.id) }
                         ZStack {

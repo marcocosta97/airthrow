@@ -52,7 +52,6 @@ final class MenuCardView: NSView {
     func update(title: String, status: String, detail: String) {
         for (label, text) in [(titleLabel, title), (statusLabel, status), (detailLabel, detail)] {
             label.stringValue = text
-            label.toolTip = text
         }
     }
 }

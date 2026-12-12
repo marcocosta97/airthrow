@@ -65,7 +65,7 @@ struct VideoPlaylistsView: View {
                 LibraryHeader(title: playlist.name) {
                     Button("Sources", systemImage: "chevron.backward", action: close)
                     Button("Load") { load(playlist.id) }.disabled(playlist.entries.isEmpty)
-                        .help("Replace the queue with this playlist, following the Autoplay videos preference")
+                        .help("Replaces the queue and follows Autoplay.")
                     Button("Play", systemImage: "play.fill") { load(playlist.id, play: true) }.disabled(playlist.entries.isEmpty)
                     Menu("Edit Playlist", systemImage: "ellipsis") {
                         Button("Add Video…") { input = ""; addError = nil; adding = true }
@@ -103,7 +103,7 @@ struct VideoPlaylistsView: View {
                                             Label("Source unavailable", systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary)
                                         }
                                     }.contentShape(Rectangle())
-                                }.buttonStyle(.plain).help("Load this video and keep the playlist order")
+                                }.buttonStyle(.plain)
                                 Button { controller.perform { try controller.removeVideoPlaylistEntry(entry.id, from: playlist.id) } } label: {
                                     Image(systemName: "minus.circle")
                                 }.buttonStyle(.plain).foregroundStyle(.secondary)

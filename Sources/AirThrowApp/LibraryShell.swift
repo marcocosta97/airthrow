@@ -181,7 +181,6 @@ struct LibraryShell: View {
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
             Button("Cancel") { controller.cancelIPTVImport() }
-                .help("Cancel loading the channel playlist")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -255,7 +254,7 @@ struct LibraryShell: View {
                         Spacer(minLength: 4)
                         if networkLibrary.connectedShares.contains(share.id) {
                             Button { controller.unmountShare(share.id) } label: { Image(systemName: "eject") }
-                                .buttonStyle(.borderless).help("Unmount \(share.name)")
+                                .buttonStyle(.borderless).help("Unmount share")
                                 .accessibilityLabel("Unmount \(share.name)")
                                 .disabled(networkLibrary.unmounting.contains(share.id))
                         }
@@ -276,7 +275,6 @@ struct LibraryShell: View {
                         Label(playlist.title, systemImage: "tv")
                             .lineLimit(1)
                             .tag(LibrarySelection.iptv(playlist.id))
-                            .help(playlist.title)
                     }
                     ForEach(controller.xtreamPlaylists) { playlist in
                         DisclosureGroup(isExpanded: playlistExpanded(playlist.id)) {
@@ -310,7 +308,7 @@ struct LibraryShell: View {
 
     private func playlistHeading(_ playlist: XtreamPlaylistSummary) -> some View {
         Label(playlist.title, systemImage: "rectangle.stack")
-            .lineLimit(1).help(playlist.title)
+            .lineLimit(1)
             .contextMenu {
                 Button("Edit Playlist…") { renamingPlaylist = playlist }
                     Button("Remove Account", role: .destructive) { controller.removeHistoryEntry(playlist.id) }
@@ -531,11 +529,10 @@ private struct SourceBar: View {
         Button(action: chooseFile) {
             Image(systemName: "folder")
         }
-        .help("Choose a video or playlist file")
+        .help("Choose a file")
         .accessibilityLabel("Choose video or playlist file")
         if controller.iptvImporting {
             Button("Cancel") { controller.cancelIPTVImport() }
-                .help("Cancel loading the channel playlist")
         } else {
             Button(action: play) {
                 Label("Play", systemImage: "play.fill")
@@ -543,14 +540,13 @@ private struct SourceBar: View {
             .disabled(trimmed.isEmpty)
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
-            .help("Play this source. Play replaces what is playing. An M3U playlist is added to the library.")
             .accessibilityLabel("Play")
             if somethingPlaying {
                 Button(action: enqueue) {
                     Image(systemName: "text.badge.plus")
                 }
                 .disabled(trimmed.isEmpty)
-                .help("Add to the queue. The video on the TV keeps playing.")
+                .help("Add to queue")
                 .accessibilityLabel("Add to queue")
             }
         }

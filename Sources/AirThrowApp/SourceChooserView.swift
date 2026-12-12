@@ -107,13 +107,6 @@ struct VideoMenuView: View {
         AudioProcessingOptions(delaySeconds: draftAudioDelay, nightMode: draftNightMode, binaural: draftBinaural)
     }
 
-    private var outputHelp: String {
-        if isLive { return "Enhancement is available only for on-demand video." }
-        if draftAction == .original { return "Choose an enhancement to change the output resolution." }
-        if requires4K { return "This source is above 1080p, so enhancement uses 4K." }
-        return "Choose the output resolution."
-    }
-
     private var outputExplanation: String {
         if !controller.allowVideoConversion { return "Turn off Avoid video re-encoding in Settings to use enhancements." }
         if isLive { return "Enhancement is available only for on-demand video." }
@@ -142,15 +135,6 @@ struct VideoMenuView: View {
         return "Original"
     }
 
-    private var helpText: String {
-        if isLive {
-            return "Enhancement is only for on-demand video. This live stream can only change source quality."
-        }
-        var text = "Choose this video's source, audio, subtitles, and enhancement. The upscaler order is in Settings. Video or enhancement changes keep your position and play/pause state; native track changes stay on the current item. 4K needs a compatible receiver."
-        if let note = controller.upscalerNote { text += " " + note }
-        return text
-    }
-
     var body: some View {
         Button {
             if !showingOptions {
@@ -168,7 +152,7 @@ struct VideoMenuView: View {
         .fixedSize()
         .controlSize(.small)
         .disabled(showingOptions || (!mediaReady && videoOptions.count < 2))
-        .help(helpText)
+        .help(isLive ? "Choose stream quality" : "Quality, audio, subtitles and enhancements")
         .accessibilityLabel("Video options")
         .accessibilityValue(menuLabel)
         .popover(isPresented: $showingOptions,
@@ -218,14 +202,14 @@ struct VideoMenuView: View {
                         Text("Delay: " + String(format: "%+.2f s", draftAudioDelay)).font(.caption.monospacedDigit())
                     }
                     .disabled(isLive || draftAction != .original)
-                    .help("Positive values play audio later; negative values play it earlier.")
+                    .help("+ plays audio later, − earlier.")
                     Toggle("Night mode", isOn: $draftNightMode)
                         .toggleStyle(.checkbox)
                         .disabled(isLive || draftAction != .original)
                     Toggle("Binaural headphones", isOn: $draftBinaural)
                         .toggleStyle(.checkbox)
                         .disabled(isLive || draftAction != .original)
-                        .help("Measured virtual speakers for labelled 5.1 or 7.1 tracks. Produces AAC stereo for headphones; spatial effect varies by listener.")
+                        .help("Simulates 5.1 or 7.1 surround on headphones.")
                 } label: {
                     HStack {
                         Text("Audio adjustments")
@@ -235,7 +219,6 @@ struct VideoMenuView: View {
                         }
                     }
                 }
-                .help("Original file-based video only. Audio is re-encoded as needed; positive delay plays audio later.")
                 DisclosureGroup("Subtitles", isExpanded: $subtitlesExpanded) {
                     if subtitleOptions.count > 1 {
                         HStack(spacing: 8) {
@@ -258,7 +241,7 @@ struct VideoMenuView: View {
                     Toggle("Recognize Blu-ray subtitles (OCR)", isOn: $draftRecognizeImages)
                         .toggleStyle(.checkbox)
                         .disabled(isLive)
-                        .help("PGS only, using rolling preparation on this Mac. Recognition may contain errors. Changing this reloads the video.")
+                        .help("PGS only. Reloads the video.\nRecognition can make mistakes.")
                     if controller.canAddExternalSubtitles {
                         Button(controller.externalSubtitles == nil ? "Add Subtitles…" : "Replace Subtitles…") {
                             chooseExternalSubtitles()
@@ -314,7 +297,6 @@ struct VideoMenuView: View {
                     allow4K: canChooseOutput
                         && (draftAction != .upscale || canUpscale(output4K: true)))
                 .frame(maxWidth: .infinity)
-                .help(outputHelp)
                 Text(outputExplanation)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -349,7 +349,6 @@ private struct UpscalerRankingList: View {
         }
         .buttonStyle(.bordered).controlSize(.small)
         .disabled(!ranking.indices.contains(index + delta))
-        .help("Move \(backend.shortLabel) \(direction)")
         .accessibilityLabel("Move \(backend.shortLabel) \(direction)")
     }
 

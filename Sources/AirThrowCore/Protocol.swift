@@ -71,10 +71,10 @@ public enum PlaybackPath: String, Codable, Sendable {
     }
     public var explanation: String {
         switch self {
-        case .direct: "Tier 1: Plays the source directly — the receiver fetches a remote URL, or this Mac serves a local file in place — with no prepared copy."
-        case .remux: "Tier 2: Copies audio and video into compatible media on this Mac without re-encoding. Preparation may continue during playback."
-        case .audioConversion: "Tier 3: Copies the video and re-encodes audio to AAC on this Mac. Preparation may continue during playback."
-        case .videoConversion: "Tier 4: Re-encodes SDR video on this Mac. Automatic re-encoding is H.264 up to 1080p; an explicit enhancement may produce 1080p H.264 or 4K HEVC. Uses more processing and may take longer to start."
+        case .direct: "Plays without conversion."
+        case .remux: "Repackages audio and video without re-encoding."
+        case .audioConversion: "Converts audio to AAC and keeps the video intact."
+        case .videoConversion: "Re-encodes video on this Mac. Startup may take longer."
         }
     }
 }

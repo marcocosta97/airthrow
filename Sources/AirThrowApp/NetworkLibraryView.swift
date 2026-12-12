@@ -20,7 +20,7 @@ struct NetworkLibraryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(title).font(.headline).lineLimit(1).help(title)
+                Text(title).font(.headline).lineLimit(1)
                 Spacer(minLength: 8)
                 Button { model.reconnect(shareID) } label: { Image(systemName: "arrow.clockwise") }
                     .help(model.canAccess(shareID) ? "Update share" : "Connect and update share")
@@ -35,10 +35,10 @@ struct NetworkLibraryView: View {
                 HStack(spacing: 6) {
                     ControlGroup {
                         Button { model.back() } label: { Image(systemName: "chevron.left") }
-                            .help("Back").accessibilityLabel("Back")
+                            .accessibilityLabel("Back")
                             .disabled(history.backIndex == nil || model.browsing || !model.canAccess(shareID))
                         Button { model.forward() } label: { Image(systemName: "chevron.right") }
-                            .help("Forward").accessibilityLabel("Forward")
+                            .accessibilityLabel("Forward")
                             .disabled(history.forwardIndex == nil || model.browsing || !model.canAccess(shareID))
                     }.fixedSize()
                     SharePathControl(title: title, path: model.directory) { model.browse(shareID, path: $0) }

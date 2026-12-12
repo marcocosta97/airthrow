@@ -139,7 +139,6 @@ struct XtreamPanel: View, Equatable {
                     }
                 }
                     .buttonStyle(.plain)
-                    .help("Back to \(library.section.rawValue)")
                     .accessibilityLabel("Back to \(library.section.rawValue)")
                 Spacer()
                 if !library.detailLoading {
@@ -228,7 +227,7 @@ struct XtreamPanel: View, Equatable {
                                 .font(.caption)
                                 .accessibilityHidden(true)
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).padding(.vertical, 4)
-                    }.buttonStyle(.plain).help("Load \(episode.title)")
+                    }.buttonStyle(.plain)
                         .accessibilityValue(library.isPlaying(episode.id) ? "Now playing" : "")
                 }
             }
@@ -305,13 +304,12 @@ struct XtreamTitleList: View, Equatable {
                     if section == .live {
                         Button { select(item) } label: { Image(systemName: "info.circle") }
                             .buttonStyle(.borderless)
-                            .help("Programme guide for \(item.name)")
+                            .help("Programme guide")
                             .accessibilityLabel("Programme guide for \(item.name)")
                     }
                 }
                 .libraryRowStyle()
                 .tag(item.id)
-                .help(section == .live ? "Load \(item.name)" : "Show details for \(item.name)")
             }
         }
         .libraryListStyle()

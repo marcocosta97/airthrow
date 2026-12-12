@@ -38,7 +38,6 @@ struct AboutView: View {
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
-                .help(commit)
             Text("Sends video to an AirPlay receiver.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
