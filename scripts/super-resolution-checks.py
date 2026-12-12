@@ -35,7 +35,11 @@ def main():
          "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "6.2",
          "-vf", "setparams=range=limited:color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m",
          "-c:v", "libx264", "-c:a", "aac", "-ac", "2", folder / "folded.mp4"])
-    fixture_names = {"long", "short", "unknown", "folded"}
+    run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60000/1001",
+         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "12.5125",
+         "-vf", "setparams=range=limited:color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m",
+         "-c:v", "libx264", "-c:a", "aac", "-ac", "2", folder / "long-fps5994.mp4"])
+    fixture_names = {"long", "short", "unknown", "folded", "long-fps5994"}
     # Legacy VP8 WebM commonly omits every color tag, including HD sources.
     run(["ffmpeg", "-v", "error", "-i", folder / "short.mp4", "-vf",
          "colorspace=all=smpte170m:range=tv:format=yuv420p,setparams=range=unspecified:color_primaries=unknown:color_trc=unknown:colorspace=unknown", "-c:v", "libvpx", "-b:v", "1M",
@@ -140,7 +144,10 @@ def main():
                     frames = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames",
                                              "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", file]).stdout)["frames"]
                     pts = [float(f["best_effort_timestamp_time"]) for f in frames]
-                    if len(pts) != round((6.2 if "folded" in file.name else 0.5) * expected_rate) or any(b <= a for a, b in zip(pts, pts[1:])):
+                    if "long-fps5994" in file.name and any(abs(t - pts[0] - i / expected_rate) > .0001 for i, t in enumerate(pts)):
+                        raise RuntimeError("Fractional-rate normalization drifted across cuts")
+                    duration = 12.5125 if "long-fps5994" in file.name else 6.2 if "folded" in file.name else 0.5
+                    if len(pts) != round(duration * expected_rate) or any(b <= a for a, b in zip(pts, pts[1:])):
                         raise RuntimeError(f"Dropped/reordered frames: {file.name}")
                 streams[file.name] = metadata
         # The native scaler must receive the same converted colors as an independently

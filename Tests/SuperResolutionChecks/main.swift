@@ -207,7 +207,7 @@ struct SuperResolutionChecks {
             ("rotated", VideoUpscaler.lowLatency, true), ("portrait-rotated", .lowLatency, true),
             ("anamorphic", .lowLatency, true), ("narrow-pixels", .lowLatency, true),
             ("fps50", .lowLatency, true), ("fps60", .lowLatency, false), ("folded", .lowLatency, false),
-            ("fps5994", .lowLatency, true), ("fps60", .standard, true),
+            ("fps5994", .lowLatency, true), ("long-fps5994", .lowLatency, true), ("fps60", .standard, true),
             ("sdr601", .lowLatency, true), ("sdr601-reference", .lowLatency, true),
             ("partial-color", .lowLatency, true),
             ("vp8-untagged", .lowLatency, true), ("vp8-reference", .lowLatency, true)

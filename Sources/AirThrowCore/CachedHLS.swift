@@ -64,6 +64,18 @@ final class CachedHLS {
         let budget = min(Double(maximumBytes) / 2, 256 * 1024 * 1024)
         return [6.0, 3, 2].first { $0 * bytesPerSecond <= budget } ?? 1
     }
+    // Snap absolute boundaries once. Rounding each clip duration independently accumulates A/V drift.
+    nonisolated static func clipStarts(duration: Double, interval: Double = chunkSeconds, rate: Double? = nil) -> [Double] {
+        var starts = [0.0]
+        for index in 1..<max(1, Int(ceil(duration / interval))) {
+            let time = Double(index) * interval
+            let cut = rate.map { (time * $0).rounded() / $0 } ?? time
+            if duration - cut < minimumTail { break }
+            if cut > starts.last! { starts.append(cut) }
+        }
+        return starts
+    }
+
     private let windowSeconds: Double
     private let generate: @Sendable (Int, Double, Double, URL) async throws -> (height: Int?, frameRate: Double?)
     private var jobs: [Int: Task<Void, Error>] = [:]
@@ -103,7 +115,7 @@ final class CachedHLS {
 
     init(workspace: PreparationWorkspace, duration: Double, fragmented: Bool,
          preferences: PreparationPreferences, starts: [Double]? = nil, renditions: [Rendition] = [], continuous: Bool = false, externalAudio: Bool = false,
-         interval: Double = 6, workingBytes: Int64 = 0,
+         workingBytes: Int64 = 0,
          generate: @escaping @Sendable (Int, Double, Double, URL) async throws -> (height: Int?, frameRate: Double?)) throws {
         self.workspace = workspace; self.duration = duration; self.fragmented = fragmented
         self.renditions = renditions
@@ -114,10 +126,7 @@ final class CachedHLS {
                   zip(starts, starts.dropFirst()).allSatisfy({ $0 < $1 }) else { throw PreparationFailure.unsupported }
             self.starts = starts
         } else {
-            var count = Int(ceil(duration / interval))
-            // Avoid a final chunk containing only the container's fractional audio tail.
-            if count > 1 && duration - Double(count - 1) * interval < Self.minimumTail { count -= 1 }
-            self.starts = (0..<count).map { Double($0) * interval }
+            self.starts = Self.clipStarts(duration: duration)
         }
         maximumBytes = preferences.maximumBytes; windowSeconds = preferences.windowSeconds
         self.generate = generate

@@ -89,6 +89,15 @@ struct CacheChecks {
         }
         try check(CachedHLS.normalizationInterval(bytesPerSecond: 960 * 540 * 2 * 30, maximumBytes: 1 << 30) == 6,
                   "Small normalization jobs were split unnecessarily")
+        for rate in [24000.0/1001, 30000.0/1001, 60000.0/1001] {
+            for interval in [1.0, 2, 3, 6] {
+                let cuts = CachedHLS.clipStarts(duration: 3600, interval: interval, rate: rate)
+                let frames = zip(cuts, cuts.dropFirst()).reduce(0) { sum, pair in
+                    sum + Int(((pair.1 - pair.0) * rate).rounded())
+                }
+                try check(frames == Int((cuts.last! * rate).rounded()), "Fractional-frame cuts accumulated drift")
+            }
+        }
         var measured = PreparationPacing()
         measured.record(mediaSeconds: 6, elapsedSeconds: 3, bytes: 8000)
         try check(measured.canBuildSurplus && measured.secondsPerMediaSecond == 0.5 && measured.speed == 2,

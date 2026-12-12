@@ -1520,6 +1520,7 @@ public struct MediaPreparer: Sendable {
         let rate = normalization.rate
         let rawBytesPerSecond = Double(layout.inputWidth * layout.inputHeight * 2) * rate
         let interval = CachedHLS.normalizationInterval(bytesPerSecond: rawBytesPerSecond, maximumBytes: maximumBytes)
+        let starts = CachedHLS.clipStarts(duration: duration, interval: interval, rate: rate)
         let noiseReduction = plan.enhancement.cleansUp ? noiseReduction : .ffmpeg
         let monitor: @Sendable () throws -> Void = { try workspace.checkSize(maximumBytes) }
         @Sendable func normalizedClip(start: Double, length: Double, directory: URL) async throws -> URL {
@@ -1530,10 +1531,12 @@ public struct MediaPreparer: Sendable {
                 filter += "deband=1thr=0.02:2thr=0.02:3thr=0.02,"
             }
             filter += "scale=w=\(layout.inputWidth):h=\(layout.inputHeight):flags=lanczos:out_color_matrix=bt709:out_range=tv,setsar=1,fps=\(rate),setpts=PTS-STARTPTS,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
-            var arguments = ["-v", "error", "-nostdin", "-n", "-ss", String(start)]
+            // Round toward the previous microsecond so accurate seek keeps the boundary picture.
+            let seek = MediaClock.seconds((start * 1_000_000).rounded(.down) / 1_000_000)
+            var arguments = ["-v", "error", "-nostdin", "-n", "-ss", seek]
                 + (try Self.inputArguments(url: source.url, headers: source.headers, hls: hlsInput))
             if cached, let audio = source.audio {
-                arguments += ["-ss", String(start)] + (try Self.inputArguments(url: audio.url, headers: audio.headers, hls: hlsInput))
+                arguments += ["-ss", seek] + (try Self.inputArguments(url: audio.url, headers: audio.headers, hls: hlsInput))
             }
             arguments += ["-map", "0:\(plan.video.index)", "-an", "-sn", "-dn", "-t", String(length), "-vf", filter,
                    "-c:v", "rawvideo", "-pix_fmt", "uyvy422", "-color_range", "tv", "-colorspace", "bt709",
@@ -1595,8 +1598,8 @@ public struct MediaPreparer: Sendable {
         if cached {
             let textTracks = try await textSubtitleRenditions(source: source, subtitles: subtitles)
             let cache = try await CachedHLS(workspace: workspace, duration: duration, fragmented: plan.fragmentedHLS,
-                preferences: preferences, renditions: textTracks.renditions, interval: interval,
-                workingBytes: Int64(rawBytesPerSecond * min(duration, interval + 0.25))) { index, start, length, directory in
+                preferences: preferences, starts: starts, renditions: textTracks.renditions,
+                workingBytes: Int64(rawBytesPerSecond * min(duration, interval + CachedHLS.minimumTail + 1 / rate))) { index, start, length, directory in
                 let video = try await videoChunk(start: start, length: length, directory: directory)
                 defer { try? FileManager.default.removeItem(at: video) }
                 let initialization = String(format: "init%06d.mp4", index)
@@ -1630,16 +1633,16 @@ public struct MediaPreparer: Sendable {
         let scratch = workspace.directory.appendingPathComponent("working", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         var entries: [String] = []
-        var start = 0.0
-        while start < duration {
+        for (index, start) in starts.enumerated() {
             try Task.checkCancellation()
             guard Date() < deadline else { throw PreparationFailure.limit }
-            let length = min(interval, duration - start)
+            let length = (index + 1 < starts.count ? starts[index + 1] : duration) - start
             let clip = try await videoChunk(start: start, length: length, directory: scratch)
             let name = String(format: "part%06d.mp4", entries.count)
             try FileManager.default.moveItem(at: clip, to: scratch.appendingPathComponent(name))
-            entries.append("file '\(name)'")
-            start += length
+            // FFconcat otherwise derives each boundary from a rounded MP4 container duration.
+            let microseconds = ((start + length) * 1_000_000).rounded() - (start * 1_000_000).rounded()
+            entries.append("file '\(name)'\nduration \(MediaClock.seconds(microseconds / 1_000_000))")
         }
         let list = scratch.appendingPathComponent("video.ffconcat")
         try Data(("ffconcat version 1.0\n" + entries.joined(separator: "\n") + "\n").utf8).write(to: list)
