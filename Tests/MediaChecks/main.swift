@@ -186,14 +186,23 @@ struct MediaChecks {
             try check(controller.snapshot.state == .awaitingReceiver,
                       "Direct HLS subtitle item did not become ready")
             let options = controller.snapshot.subtitleOptions ?? []
-            try check(options.contains(where: { $0.label == "Italian" }) &&
-                      options.contains(where: { $0.label == "English" }),
-                      "Direct HLS WebVTT alternatives were unavailable: \(options.map(\.label))")
-            let item = controller.player.currentItem!
-            let selected = options.first(where: { $0.label == "Italian" })!
-            try controller.selectSubtitle(selected.id)
-            try check(controller.snapshot.selectedSubtitleID == selected.id && controller.player.currentItem === item,
-                      "HLS subtitle switch replaced the player item")
+            guard let item = controller.player.currentItem,
+                  let group = try await item.asset.loadMediaSelectionGroup(for: .legible) else {
+                throw NSError(domain: "MediaChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing native subtitle group"])
+            }
+            var languages: [String: String] = [:]
+            for option in options {
+                try controller.selectSubtitle(option.id)
+                try check(controller.snapshot.selectedSubtitleID == option.id && controller.player.currentItem === item,
+                          "HLS subtitle selection changed the item or lost its selection")
+                if let language = item.currentMediaSelection.selectedMediaOption(in: group)?.locale?.language.languageCode?.identifier {
+                    languages[language] = option.id
+                }
+            }
+            guard let italian = languages["it"], languages["en"] != nil else {
+                throw NSError(domain: "MediaChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing Italian or English WebVTT selection"])
+            }
+            try controller.selectSubtitle(italian)
             try controller.selectSource("automatic")
             let reloadDeadline = Date().addingTimeInterval(25)
             while Date() < reloadDeadline && controller.snapshot.state != .awaitingReceiver {
