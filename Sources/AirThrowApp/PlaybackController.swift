@@ -3076,6 +3076,7 @@ final class PlaybackController: ObservableObject {
 
     private func resetItem(keepPlayerItem: Bool = false, preserveQueue: Bool = false) {
         cancelUpcoming()
+        player.defaultRate = 1
         checkpointHistory(force: true)
         playbackHistoryID = nil
         lastHistoryCheckpoint = nil
@@ -3853,6 +3854,12 @@ final class PlaybackController: ObservableObject {
 
     private func installRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
+        let rateCommand = center.changePlaybackRateCommand
+        let rateTarget = rateCommand.addTarget { [weak self] event in
+            guard let rate = (event as? MPChangePlaybackRateCommandEvent)?.playbackRate else { return .commandFailed }
+            return Self.onMain { self?.setRemoteRate(rate) ?? .commandFailed }
+        }
+        remoteTargets.append((rateCommand, rateTarget))
         register(center.playCommand, command: .play)
         register(center.pauseCommand, command: .pause)
         register(center.stopCommand, command: .stop)
@@ -3894,6 +3901,21 @@ final class PlaybackController: ObservableObject {
             }
         }
         remoteTargets.append((center.changePlaybackPositionCommand, seekTarget))
+    }
+
+    private var supportedRates: [Float] {
+        guard playbackOutputAvailable, !snapshot.isLive, snapshot.duration != nil, preparedMedia == nil,
+              !loadInProgress, !probing, !probeRestoring, failure == nil,
+              let item = mediaItem, item.status == .readyToPlay else { return [] }
+        return item.canPlaySlowForward ? [0.5, 1, 1.5, 2] : [1, 1.5, 2]
+    }
+
+    func setRemoteRate(_ rate: Float) -> MPRemoteCommandHandlerStatus {
+        guard pendingSeek == nil, supportedRates.contains(rate) else { return .commandFailed }
+        player.defaultRate = rate
+        if player.rate != 0 { player.rate = rate }
+        updateNowPlaying()
+        return .success
     }
 
     func performRemoteSkip(interval: Double, forward: Bool) -> MPRemoteCommandHandlerStatus {
@@ -3973,6 +3995,9 @@ final class PlaybackController: ObservableObject {
         let center = MPRemoteCommandCenter.shared()
         let hasItem = mediaItem != nil && failure == nil
         center.playCommand.isEnabled = hasItem && !loading && snapshot.playbackOutputActive && !probing && !probeRestoring
+        let rates = supportedRates
+        center.changePlaybackRateCommand.isEnabled = !rates.isEmpty
+        if !rates.isEmpty { center.changePlaybackRateCommand.supportedPlaybackRates = rates.map { NSNumber(value: $0) } }
         center.pauseCommand.isEnabled = hasItem
         center.stopCommand.isEnabled = hasItem || loading || waitingScreen.isActive
         center.togglePlayPauseCommand.isEnabled = center.playCommand.isEnabled
@@ -3992,6 +4017,7 @@ final class PlaybackController: ObservableObject {
             var metadata: [String: Any] = [MPMediaItemPropertyTitle: title,
                 MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
                 MPNowPlayingInfoPropertyPlaybackRate: nowPlayingRate,
+                MPNowPlayingInfoPropertyDefaultPlaybackRate: player.defaultRate,
                 MPNowPlayingInfoPropertyIsLiveStream: snapshot.isLive]
             if let position = snapshot.position { metadata[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position }
             if let duration = snapshot.duration { metadata[MPMediaItemPropertyPlaybackDuration] = duration }

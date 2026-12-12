@@ -16,7 +16,7 @@ private struct ArtworkRequest: @unchecked Sendable {
 private final class RemotePlayer: AVPlayer, @unchecked Sendable {
     private let lock = NSLock()
     nonisolated(unsafe) private var position = 0.0
-    nonisolated(unsafe) private var playing = false
+    nonisolated(unsafe) private var speed: Float = 0
     nonisolated(unsafe) private var routed = true
     nonisolated(unsafe) private var forcedStatus: AVPlayer.Status?
     func simulateStatus(_ value: AVPlayer.Status?) { lock.withLock { forcedStatus = value } }
@@ -27,12 +27,12 @@ private final class RemotePlayer: AVPlayer, @unchecked Sendable {
     }
     override var isExternalPlaybackActive: Bool { external }
     nonisolated override var rate: Float {
-        get { lock.withLock { playing ? 1 : 0 } }
-        set { lock.withLock { playing = newValue > 0 } }
+        get { lock.withLock { speed } }
+        set { lock.withLock { speed = newValue } }
     }
     override var timeControlStatus: AVPlayer.TimeControlStatus { rate > 0 ? .playing : .paused }
     override func currentTime() -> CMTime { CMTime(seconds: lock.withLock { position }, preferredTimescale: 600) }
-    override func play() { rate = 1 }
+    override func play() { rate = defaultRate }
     override func pause() { rate = 0 }
     override func preroll(atRate rate: Float, completionHandler: (@Sendable (Bool) -> Void)? = nil) { completionHandler?(true) }
     override func cancelPendingPrerolls() {}
@@ -113,6 +113,11 @@ struct SystemPlaybackChecks {
         try check(controller.nowPlayingRate == 0, "Now Playing clock advanced while paused")
         try controller.play()
         try check(controller.nowPlayingRate == 1, "Now Playing clock did not resume")
+        try check(controller.setRemoteRate(1.5) == .success && player.rate == 1.5, "Remote rate ignored")
+        controller.pause()
+        try check(controller.setRemoteRate(1) == .success && player.rate == 0 && player.defaultRate == 1
+                  && controller.setRemoteRate(.nan) == .commandFailed, "Remote speed resumed paused video")
+        try controller.play()
         try controller.seek(1)
         try check(controller.nowPlayingRate == 0, "Now Playing clock advanced during a seek")
         try await wait { controller.refresh(); return controller.pendingSeek == nil }
@@ -297,6 +302,7 @@ struct SystemPlaybackChecks {
         try await wait("live item readiness") { live.refresh(); return live.snapshot.state == .ready }
         try live.play()
         try await wait("live seekable window") { live.refresh(); return (live.snapshot.seekableRanges.last?.end ?? 0) > 20 }
+        try check(live.setRemoteRate(2) == .commandFailed, "Live playback accepted remote speed")
         let liveItem = livePlayer.currentItem!
         try check(live.snapshot.isLive && live.snapshot.followsLive == true && liveItem.automaticallyPreservesTimeOffsetFromLive,
                   "New live media did not preserve its native offset")
