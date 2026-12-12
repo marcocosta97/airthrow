@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import Metal
 import AirThrowCore
 
 @main
@@ -147,13 +148,23 @@ struct ExternalSubtitleChecks {
         let embeddedSource = ResolvedSource(url: directory.appendingPathComponent("embedded.mkv"), needsPreparation: true, conversionPolicy: .allowVideo)
             .withExternalSubtitles(positioned)
         var combinations: [(String, VideoUpscaler, CleanupNoiseReduction)] = [("FFmpeg", .lanczos, .ffmpeg)]
-        if #available(macOS 26, *) { combinations.append(("native GPU", .lanczos, .gpu)) }
-        if SuperResolutionSupport.unavailableReason(.lowLatency) == nil { combinations.append(("AI Low Latency", .lowLatency, .gpu)) }
+        if !CommandLine.arguments.contains("--software-only") {
+            if #available(macOS 26, *), MTLCreateSystemDefaultDevice() != nil {
+                combinations.append(("native GPU", .lanczos, .gpu))
+                if let reason = SuperResolutionSupport.unavailableReason(.lowLatency) {
+                    print("SKIP AI Low Latency: \(reason)")
+                } else {
+                    combinations.append(("AI Low Latency", .lowLatency, .gpu))
+                }
+            } else { print("SKIP GPU and AI captions: macOS 26 and Metal required") }
+        }
         if CommandLine.arguments.contains("--quick") { combinations.removeAll() }
         for (label, backend, noise) in combinations {
+            print("CHECK \(label) preparing 1080p with embedded and external captions")
             let prepared = try await MediaPreparer(environment: environment,
                 preferences: PreparationPreferences(maximumBytes: 512 * 1024 * 1024, windowSeconds: 12, noiseReduction: noise))
                 .prepare(embeddedSource.withEnhancement(backend.isAI ? .upscale1080 : .cleanup1080, upscaler: backend))
+            print("CHECK \(label) validating caption playlists, segments and native selection")
             try check(prepared.usesBoundedCache, "\(label) captions triggered complete preparation")
             let root = prepared.url.deletingLastPathComponent()
             let (master, _) = try await session.data(from: prepared.url)
@@ -169,6 +180,7 @@ struct ExternalSubtitleChecks {
             prepared.stop(); await prepared.waitForProducer()
             print("PASS \(label) enhancement keeps embedded/external native renditions and seek positions")
         }
+        print("CHECK complete-file subtitle positioning")
         let completePositioned = try await MediaPreparer(environment: environment, preferences: prefs).prepare(source.withExternalSubtitles(positioned), mode: .completeFile)
         let (completeText, _) = try await session.data(from: completePositioned.url.deletingLastPathComponent().appendingPathComponent("external-segment000000.vtt"))
         try check(String(decoding: completeText, as: UTF8.self).contains("position:30%,line-left"), "Complete backup stripped external position settings")

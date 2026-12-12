@@ -31,18 +31,23 @@ jobs:
           xcodebuild -version
 
       - name: Build
+        id: build
         run: swift build --disable-sandbox
 
       - name: Core checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: .build/debug/CoreChecks
 
       - name: Check runner contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 -m unittest discover -s Tests/CheckRunners
 
       - name: Playback log privacy and storage checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: .build/debug/PlaybackLogChecks
 
       - name: Upscaler preferences and fallback policy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: .build/debug/SuperResolutionChecks
 
       - name: Native HLS and AI preparation on supported hardware
@@ -57,33 +62,41 @@ jobs:
           fi
 
       - name: Share extension checks (headless)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: bash scripts/share-checks.sh
 
       - name: Window keyboard checks (headless)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: bash scripts/keyboard-checks.sh
 
       - name: Source registry checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           .build/debug/SourceRegistryChecks
           python3 scripts/source-registry-checks.py
 
       - name: Network share and navigation checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 scripts/network-share-checks.py
 
       - name: Resolver checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           python3 scripts/check_build.py ResolverChecks
           build/checks/ResolverChecks
 
       - name: Website session checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           python3 scripts/check_build.py WebsiteSessionChecks
           build/checks/WebsiteSessionChecks
 
       - name: History credential storage checks (headless)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 scripts/history-credential-checks.py
 
       - name: Personal playlists and shared queue checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           python3 scripts/check_build.py VideoPlaylistChecks
           build/checks/VideoPlaylistChecks
@@ -91,18 +104,59 @@ jobs:
           build/checks/VideoPlaylistControllerChecks
 
       - name: Settings checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           python3 scripts/check_build.py SettingsChecks
           build/checks/SettingsChecks
 
       - name: Receiver waiting-screen checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 scripts/waiting-screen-checks.py
 
       - name: Packaging script and CLI smoke
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           bash scripts/build.sh
           codesign --verify --strict build/AirThrow.app
           ./build/athrow --help
+
+  hardware:
+    name: Native GPU and AI checks
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install helpers
+        run: *install-helpers
+      - name: Build
+        id: build
+        run: swift build --disable-sandbox
+
+      - name: Probe Metal and VideoToolbox session
+        id: probe
+        run: |
+          swift -e 'import Metal
+          import VideoToolbox
+          if #available(macOS 26, *), MTLCreateSystemDefaultDevice() != nil,
+             VTLowLatencySuperResolutionScalerConfiguration.isSupported {
+              let processor = VTFrameProcessor()
+              let config = VTLowLatencySuperResolutionScalerConfiguration(frameWidth: 960, frameHeight: 540, scaleFactor: 2)
+              try processor.startSession(configuration: config)
+              processor.endSession()
+              print("ready=true")
+          } else { print("ready=false") }' >> "$GITHUB_OUTPUT"
+          grep -q '^ready=true$' "$GITHUB_OUTPUT" || echo "::notice::Metal or low-latency super resolution unavailable"
+
+      - name: Native HLS preparation
+        if: steps.probe.outputs.ready == 'true'
+        run: python3 scripts/native-preparation-checks.py
+
+      - name: AI super resolution
+        if: ${{ !cancelled() && steps.probe.outputs.ready == 'true' }}
+        run: python3 scripts/super-resolution-checks.py
+
+      - name: GPU and AI subtitle delivery
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 scripts/external-subtitle-checks.py --delivery-only
 
   media-suites:
     name: Media checks (${{ matrix.group }})
@@ -118,88 +172,89 @@ jobs:
         run: *install-helpers
 
       - name: Build
+        id: build
         run: swift build --disable-sandbox
 
       - name: Incremental WebDAV audio and subtitles
-        if: matrix.group == 'remux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'remux' }}
         run: python3 scripts/incremental-share-checks.py
 
       - name: Long remote index checks
-        if: matrix.group == 'remux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'remux' }}
         run: python3 scripts/remote-index-checks.py
 
       - name: Native media matrix
-        if: matrix.group == 'remux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'remux' }}
         run: python3 scripts/native-media-checks.py
 
       - name: Source-choice controller checks
-        if: matrix.group == 'controller'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'controller' }}
         run: python3 scripts/source-choice-checks.py
 
       - name: Playback lifecycle checks
-        if: matrix.group == 'controller'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'controller' }}
         run: python3 scripts/source-choice-checks.py --controller
       - name: System playback controls and artwork
-        if: matrix.group == 'controller'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'controller' }}
         run: python3 scripts/source-choice-checks.py --system-playback
 
       - name: IPTV catalog and channel checks
-        if: matrix.group == 'catalogs'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'catalogs' }}
         run: python3 scripts/iptv-checks.py
 
       - name: Xtream API client checks
-        if: matrix.group == 'catalogs'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'catalogs' }}
         run: python3 scripts/xtream-checks.py
 
       - name: HTTP server authentication checks
-        if: matrix.group == 'catalogs'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'catalogs' }}
         run: python3 scripts/http-authentication-checks.py
 
       - name: Preparation and HTTP delivery checks
-        if: matrix.group == 'preparation'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'preparation' }}
         run: python3 scripts/preparation-checks.py
 
       - name: External subtitles and replacement checks
-        if: matrix.group == 'preparation'
-        run: python3 scripts/external-subtitle-checks.py
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'preparation' }}
+        run: python3 scripts/external-subtitle-checks.py --software-only
 
       - name: Lossless audio and native track selection
-        if: matrix.group == 'preparation'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'preparation' }}
         run: python3 scripts/lossless-audio-checks.py
 
       - name: Audio timing, dynamics and combined playback options
-        if: matrix.group == 'preparation'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'preparation' }}
         run: python3 scripts/audio-processing-checks.py
 
       - name: Bounded progressive FLAC and sample continuity
-        if: matrix.group == 'preparation'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'preparation' }}
         run: python3 scripts/progressive-audio-checks.py
 
       - name: Original FLAC packet preservation
-        if: matrix.group == 'preparation'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'preparation' }}
         run: python3 scripts/direct-flac-checks.py
 
       - name: Bitmap subtitle recognition and incremental delivery
-        if: matrix.group == 'preparation'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'preparation' }}
         run: python3 scripts/bitmap-subtitle-checks.py
 
       - name: Binaural downmix and progressive continuity
-        if: matrix.group == 'preparation'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'preparation' }}
         run: python3 scripts/binaural-downmix-checks.py
 
       - name: Combined OCR and audio processing
-        if: matrix.group == 'preparation'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'preparation' }}
         run: python3 scripts/combined-media-options-checks.py
 
       - name: Timeline previews and cancellation
-        if: matrix.group == 'controller'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'controller' }}
         run: python3 scripts/timeline-preview-checks.py
 
   media:
     name: Media correctness checks
-    needs: media-suites
+    needs: [media-suites, hardware]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require every media group
-        run: test "${{ needs.media-suites.result }}" = success
+        run: test "${{ needs.media-suites.result }}" = success && test "${{ needs.hardware.result }}" = success
