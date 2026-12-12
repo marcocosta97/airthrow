@@ -127,8 +127,9 @@ are available when provided by the server.
   AC-3 and E-AC-3, including Dolby Atmos carried as E-AC-3 JOC, are copied,
   with AAC stereo kept beside them so a receiver can play the track it
   supports. TrueHD and DTS are decoded to that AAC stereo.
-- Image-based subtitles, subtitle burn-in and subtitles in Mac-prepared live
-  streams are unsupported.
+- For on-demand files with rolling preparation, enable OCR to recognize Blu-ray
+  PGS subtitles. Recognition can make mistakes. Other image formats, subtitle
+  burn-in and subtitles in Mac-prepared live streams are unsupported.
 
 ### Compatibility
 
