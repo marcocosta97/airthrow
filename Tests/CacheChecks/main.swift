@@ -637,6 +637,9 @@ struct CacheChecks {
                   && controller.player.isMuted && (controller.snapshot.seekableRanges.last?.end ?? 0) > 119,
                   "Shared controller cached state: \(String(decoding: try JSONEncoder().encode(controller.snapshot), as: UTF8.self))")
         guard let controllerMedia = holder.value else { throw PreparationFailure.failed }
+        try check(controllerMedia.forwardBufferDuration != nil &&
+                  controller.player.currentItem?.preferredForwardBufferDuration == controllerMedia.forwardBufferDuration,
+                  "Native buffer did not follow the rolling preparation window")
         let distantURL = controllerMedia.url.deletingLastPathComponent().appendingPathComponent("segment000019.ts")
         _ = try await session.data(from: distantURL)
         try await waitUntil("Paused controller did not publish ready progress", {

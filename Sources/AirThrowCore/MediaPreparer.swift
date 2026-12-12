@@ -277,6 +277,7 @@ public final class PreparedMedia {
         }
         return result
     }
+    public var forwardBufferDuration: Double? { cache?.forwardBufferDuration }
     public var usesBoundedCache: Bool { cache != nil }
     public func prepareSeek(at seconds: Double) async throws {
         nativeInput?.pause()

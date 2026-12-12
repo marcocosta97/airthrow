@@ -3442,6 +3442,10 @@ final class PlaybackController: ObservableObject {
                 checkpointHistory(force: true)
             }
         } else { observedPlaying = false }
+        if let item, let target = preparedMedia?.forwardBufferDuration,
+           item.preferredForwardBufferDuration != target {
+            item.preferredForwardBufferDuration = target
+        }
         if pendingSeek == nil, let position = finite(player.currentTime().seconds) {
             preparedMedia?.updatePlaybackPosition(pendingResumePosition ?? position,
                 playing: playbackRequested && !probing && !probeRestoring)

@@ -91,6 +91,11 @@ final class CachedHLS {
     private(set) var pacing = PreparationPacing()
     // Favor upcoming video while retaining part of the configured window for rewinds.
     private var aheadSeconds: Double { windowSeconds * 0.75 }
+    // Keep native read-ahead inside the producer's horizon, in six-second steps.
+    var forwardBufferDuration: Double {
+        let horizon = pacing.horizon(baseline: aheadSeconds)
+        return min(horizon, max(6, floor(horizon / 6) * 6))
+    }
     private var behindSeconds: Double { windowSeconds * 0.25 }
     private var productionReserve: Int64 {
         // Fragment inspection can temporarily need a second copy. Keep enough
