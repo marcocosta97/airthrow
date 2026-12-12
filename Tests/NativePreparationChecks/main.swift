@@ -49,6 +49,17 @@ import Foundation
             let (data, response) = try await session.data(for: request)
             return (data, response as! HTTPURLResponse)
         }
+        #if DEBUG
+        let now = Date()
+        func expiry(_ policy: String, age: Int) -> Date? {
+            let response = HTTPURLResponse(url: base, statusCode: 200, httpVersion: nil,
+                headerFields: ["Cache-Control": policy, "Age": String(age)])!
+            return HTTPRelayStream.expiry(response, now: now)
+        }
+        try check(expiry("public, max-age=10", age: 8) == now.addingTimeInterval(2)
+                  && expiry("max-age=10", age: 10) == nil && expiry("no-store, max-age=10", age: 0) == nil
+                  && expiry("max-age=0", age: 0) == nil, "Segment freshness ignored HTTP policy")
+        #endif
         let refresh = try await HTTPMediaRelay.start(source: base.appendingPathComponent("refresh.m3u8"),
             host: "127.0.0.1", readAheadBytes: 8 * 1024 * 1024)
         for expected in ["first", "live"] {

@@ -193,7 +193,7 @@ public final class HTTPMediaRelay {
         let digest: SHA256.Digest
     }
     private var vodSegments: [URL: Manifest] = [:]
-    private var recentSegments: [(url: URL, range: String?, response: HTTPURLResponse, body: Data)] = []
+    private var recentSegments: [(url: URL, range: String?, response: HTTPURLResponse, body: Data, expires: Date)] = []
     private let connections = HTTPMediaTransfer.Pool()
     private var streams: [UUID: HTTPRelayStream] = [:]
     private var finishedDiagnostics = LivePipelineDiagnostics()
@@ -305,14 +305,16 @@ public final class HTTPMediaRelay {
         streams[id] = stream
         if method == "GET", headers["if-range"] == nil, let manifest = vodSegments[upstream] {
             let range = headers["range"]
+            let now = Date()
+            recentSegments.removeAll { $0.expires <= now }
             if let hit = recentSegments.last(where: { $0.url == upstream && $0.range == range }) {
                 stream.replay(hit.response, hit.body)
                 return stream
             }
-            stream.storeSegment = { [weak self] response, body in
+            stream.storeSegment = { [weak self] response, body, expires in
                 guard let self, self.vodSegments[upstream] == manifest else { return }
                 self.recentSegments.removeAll { $0.url == upstream && $0.range == range }
-                self.recentSegments.append((upstream, range, response, body))
+                self.recentSegments.append((upstream, range, response, body, expires))
                 while self.recentSegments.count > 32 || self.recentSegments.reduce(0, { $0 + $1.body.count }) > 32 * 1024 * 1024 {
                     self.recentSegments.removeFirst()
                 }
@@ -421,7 +423,36 @@ final class HTTPRelayStream {
     private var response: HTTPURLResponse?
     private var playlist = false
     private var manifest = Data()
-    var storeSegment: ((HTTPURLResponse, Data) -> Void)?
+    var storeSegment: ((HTTPURLResponse, Data, Date) -> Void)?
+    private var expires = Date.distantFuture
+
+    private static let httpDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter
+    }()
+
+    static func expiry(_ response: HTTPURLResponse, now: Date) -> Date? {
+        let policy = response.value(forHTTPHeaderField: "Cache-Control")?.lowercased() ?? ""
+        guard !policy.contains("no-store"), !policy.contains("no-cache"),
+              let age = Int(response.value(forHTTPHeaderField: "Age") ?? "0"), age >= 0 else { return nil }
+        let directives = policy.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let ages = directives.filter { $0.hasPrefix("max-age") }
+        let date = response.value(forHTTPHeaderField: "Date").flatMap { httpDate.date(from: $0) }
+        let lifetime: TimeInterval
+        if let directive = ages.first {
+            guard ages.count == 1, directive.hasPrefix("max-age="),
+                  let seconds = Int(directive.dropFirst(8)), seconds > 0 else { return nil }
+            lifetime = Double(seconds)
+        } else if let value = response.value(forHTTPHeaderField: "Expires") {
+            guard let end = httpDate.date(from: value) else { return nil }
+            lifetime = end.timeIntervalSince(date ?? now)
+        } else { return .distantFuture }
+        let remaining = lifetime - max(Double(age), now.timeIntervalSince(date ?? now))
+        return remaining > 0 ? now.addingTimeInterval(remaining) : nil
+    }
     private var segment = Data()
     func replay(_ response: HTTPURLResponse, _ body: Data) {
         guard received(response) else { return }
@@ -538,13 +569,11 @@ final class HTTPRelayStream {
         }
         if storeSegment != nil {
             let size = response.expectedContentLength
-            let policy = response.value(forHTTPHeaderField: "Cache-Control")?.lowercased().filter { !$0.isWhitespace } ?? ""
             let full = response.statusCode == 200 || (response.statusCode == 206 &&
                 response.value(forHTTPHeaderField: "Content-Range") == "bytes 0-\(size - 1)/\(size)")
-            if !full || playlist || size <= 0 || size > 4 * 1024 * 1024 || policy.contains("no-store")
-                || policy.contains("no-cache") || policy.contains("max-age=") || response.value(forHTTPHeaderField: "Expires") != nil {
-                storeSegment = nil
-            }
+            if full, !playlist, size > 0, size <= 4 * 1024 * 1024, let deadline = Self.expiry(response, now: Date()) {
+                expires = deadline
+            } else { storeSegment = nil }
         }
         if method == "HEAD", !playlist { enqueue(header(response)); ended = true; return false }
         if response.statusCode == 416 { enqueue(header(response)); ended = true; return false }
@@ -588,7 +617,7 @@ final class HTTPRelayStream {
         }
         upstreamEnded = true
         if !playlist, let response, segment.count == response.expectedContentLength {
-            storeSegment?(response, segment)
+            storeSegment?(response, segment, expires)
         }
         if playlist, let response, let base = response.url {
             do {

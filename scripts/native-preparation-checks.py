@@ -90,6 +90,7 @@ def main():
             self.send_response(206 if requested else 200)
             self.send_header('Content-Length', str(end-start+1)); self.send_header('Accept-Ranges', 'bytes')
             self.send_header('Content-Type', 'application/octet-stream')
+            if name == "refresh.ts": self.send_header('Cache-Control', 'public, max-age=3600')
             if name != "uncached.bin":
                 self.send_header('ETag', '"changed"' if name == "changed.bin" and end > 0 else '"synthetic-stable"')
             if requested: self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
