@@ -206,7 +206,7 @@ struct SuperResolutionChecks {
         for (name, backend, complete) in [
             ("rotated", VideoUpscaler.lowLatency, true), ("portrait-rotated", .lowLatency, true),
             ("anamorphic", .lowLatency, true), ("narrow-pixels", .lowLatency, true),
-            ("fps50", .lowLatency, true), ("fps60", .lowLatency, false),
+            ("fps50", .lowLatency, true), ("fps60", .lowLatency, false), ("folded", .lowLatency, false),
             ("fps5994", .lowLatency, true), ("fps60", .standard, true),
             ("sdr601", .lowLatency, true), ("sdr601-reference", .lowLatency, true),
             ("partial-color", .lowLatency, true),
@@ -223,9 +223,9 @@ struct SuperResolutionChecks {
                     try await fetch(prepared.url).write(to: directory.appendingPathComponent("normalized-\(name)-\(backend.rawValue).mp4"))
                 } else {
                     let text = String(decoding: try await fetch(prepared.url), as: UTF8.self)
-                    let name = text.split(separator: "\n").first { !$0.hasPrefix("#") }!
-                    try await fetch(URL(string: String(name), relativeTo: prepared.url)!).write(
-                        to: directory.appendingPathComponent("normalized-fps60-cached.ts"))
+                    let segment = text.split(separator: "\n").first { !$0.hasPrefix("#") }!
+                    try await fetch(URL(string: String(segment), relativeTo: prepared.url)!).write(
+                        to: directory.appendingPathComponent("normalized-\(name)-cached.ts"))
                 }
                 print("PASS normalized \(name) \(backend.rawValue) \(complete ? "complete" : "cached")")
             } catch { prepared.stop(); await prepared.waitForProducer(); throw error }

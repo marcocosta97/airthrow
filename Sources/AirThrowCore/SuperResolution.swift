@@ -197,7 +197,8 @@ enum SuperResolutionEncoder {
         let rate = try await track.load(.nominalFrameRate)
         let size = try await track.load(.naturalSize)
         let duration = try await asset.load(.duration).seconds
-        guard rate > 0, rate <= 60.01, duration.isFinite, duration > 0, duration <= 6.1,
+        guard rate > 0, rate <= 60.01, duration.isFinite, duration > 0,
+              duration <= CachedHLS.chunkSeconds + CachedHLS.minimumTail + 1 / Double(rate),
               Int(size.width) == layout.inputWidth, Int(size.height) == layout.inputHeight else { throw PreparationFailure.failed }
         let reader = try AVAssetReader(asset: asset)
         let readerOutput = AVAssetReaderTrackOutput(track: track, outputSettings: [

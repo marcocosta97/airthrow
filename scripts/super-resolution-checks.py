@@ -31,7 +31,11 @@ def main():
             arguments += ["-vf", "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"]
         arguments += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2"]
         run(arguments + [folder / f"{name}.mp4"])
-    fixture_names = {"long", "short", "unknown"}
+    run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
+         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "6.2",
+         "-vf", "setparams=range=limited:color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m",
+         "-c:v", "libx264", "-c:a", "aac", "-ac", "2", folder / "folded.mp4"])
+    fixture_names = {"long", "short", "unknown", "folded"}
     # Legacy VP8 WebM commonly omits every color tag, including HD sources.
     run(["ffmpeg", "-v", "error", "-i", folder / "short.mp4", "-vf",
          "colorspace=all=smpte170m:range=tv:format=yuv420p,setparams=range=unspecified:color_primaries=unknown:color_trc=unknown:colorspace=unknown", "-c:v", "libvpx", "-b:v", "1M",
@@ -129,14 +133,14 @@ def main():
                     if video.get("sample_aspect_ratio", "1:1") != "1:1" or any(
                         data.get("rotation", 0) != 0 for data in video.get("side_data_list", [])):
                         raise RuntimeError(f"Normalization left display metadata: {file.name}")
-                    expected_rate = 50 if "fps50" in file.name else 60000/1001 if "fps5994" in file.name else 60 if "fps60" in file.name else 24
+                    expected_rate = 25 if "folded" in file.name else 50 if "fps50" in file.name else 60000/1001 if "fps5994" in file.name else 60 if "fps60" in file.name else 24
                     num, den = map(int, video["avg_frame_rate"].split("/"))
                     if abs(num/den - expected_rate) > 0.01:
                         raise RuntimeError(f"Frame rate changed: {file.name}")
                     frames = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames",
                                              "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", file]).stdout)["frames"]
                     pts = [float(f["best_effort_timestamp_time"]) for f in frames]
-                    if len(pts) != round(0.5 * expected_rate) or any(b <= a for a, b in zip(pts, pts[1:])):
+                    if len(pts) != round((6.2 if "folded" in file.name else 0.5) * expected_rate) or any(b <= a for a, b in zip(pts, pts[1:])):
                         raise RuntimeError(f"Dropped/reordered frames: {file.name}")
                 streams[file.name] = metadata
         # The native scaler must receive the same converted colors as an independently

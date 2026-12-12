@@ -41,7 +41,8 @@ struct PreparationPacing {
 /// Independently restarted encoders retain explicit chunk discontinuities.
 @MainActor
 final class CachedHLS {
-    static let chunkSeconds = 6.0
+    nonisolated static let chunkSeconds = 6.0
+    nonisolated static let minimumTail = 0.25
     let workspace: PreparationWorkspace
     let duration: Double
     let fragmented: Bool
@@ -115,7 +116,7 @@ final class CachedHLS {
         } else {
             var count = Int(ceil(duration / interval))
             // Avoid a final chunk containing only the container's fractional audio tail.
-            if count > 1 && duration - Double(count - 1) * interval < 0.25 { count -= 1 }
+            if count > 1 && duration - Double(count - 1) * interval < Self.minimumTail { count -= 1 }
             self.starts = (0..<count).map { Double($0) * interval }
         }
         maximumBytes = preferences.maximumBytes; windowSeconds = preferences.windowSeconds
