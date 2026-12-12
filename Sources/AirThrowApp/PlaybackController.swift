@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import AudioToolbox
 import AVKit
+import Network
 import MediaPlayer
 import Combine
 import AppKit
@@ -99,6 +100,8 @@ final class PlaybackController: ObservableObject {
 
     @Published private(set) var player: AVPlayer
     private var recoveredPlayer = false
+    private var deliveryMonitor: NWPathMonitor?
+    private var deliveryUpdate: Task<Void, Never>?
     @Published private(set) var snapshot = PlaybackSnapshot()
     @Published private(set) var notice: String?
     @Published private(set) var externalSubtitles: ExternalSubtitles?
@@ -568,6 +571,61 @@ final class PlaybackController: ObservableObject {
         }
         recoveredPlayer = true
         reloadCurrentDelivery()
+    }
+
+    static func needsNewDelivery(bound: String, current: String?) -> Bool {
+        guard !bound.hasPrefix("127."), let current else { return false }
+        return bound != current
+    }
+
+    private func monitorDelivery(_ url: URL) {
+        guard integratesWithSystemPlayback, let bound = url.host, !bound.hasPrefix("127."),
+              preparedMedia != nil || variantMediaRelay != nil || authenticatedMedia != nil
+                || sharePlayback?.diagnostics != nil else { return }
+        let monitor = NWPathMonitor()
+        deliveryMonitor = monitor
+        let id = generation
+        monitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            Task { @MainActor in
+                guard let self, self.generation == id, self.deliveryMonitor != nil else { return }
+                self.deliveryUpdate?.cancel()
+                guard available else { return }
+                self.deliveryUpdate = Task { [weak self] in
+                    do {
+                        try await Task.sleep(for: .milliseconds(750))
+                        let address = try MediaHTTPServer.localAddress()
+                        guard let self, self.generation == id, self.mediaItem != nil,
+                              Self.needsNewDelivery(bound: bound, current: address) else { return }
+                        if let relay = self.authenticatedMedia {
+                            let replacement = try await relay.replacement(on: address)
+                            guard !Task.isCancelled, self.generation == id, self.authenticatedMedia === relay else {
+                                replacement.stop(); return
+                            }
+                            self.authenticatedMedia = replacement
+                            relay.stop()
+                        }
+                        // Only WebDAV relays depend on the address. Keep temporary copies.
+                        if self.sharePlayback?.diagnostics != nil {
+                            self.sharePlayback?.stop()
+                            self.sharePlayback = nil
+                        }
+                        self.reloadCurrentDelivery()
+                    } catch is CancellationError {} catch {
+                        guard let self, self.generation == id, !Task.isCancelled else { return }
+                        self.notice = "The network changed. Reconnect and reload the video."
+                    }
+                }
+            }
+        }
+        monitor.start(queue: .main)
+    }
+
+    private func stopDeliveryMonitor() {
+        deliveryMonitor?.cancel()
+        deliveryMonitor = nil
+        deliveryUpdate?.cancel()
+        deliveryUpdate = nil
     }
 
     private func reloadCurrentDelivery() {
@@ -2294,6 +2352,7 @@ final class PlaybackController: ObservableObject {
                     }
                 }
                 self.player.replaceCurrentItem(with: item)
+                self.monitorDelivery(playbackURL)
                 if !source.isLive {
                     if let prepared = self.preparedMedia, playbackURL.pathExtension.lowercased() == "m3u8" {
                         self.timelinePreviews.configure(prepared: prepared)
@@ -2896,6 +2955,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private func detachItemObservers() {
+        stopDeliveryMonitor()
         itemObservations.removeAll()
         notifications.forEach(NotificationCenter.default.removeObserver)
         notifications.removeAll()

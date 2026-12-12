@@ -253,6 +253,11 @@ private actor AccessProbe: ShareProvider {
         try check(orderModel.configuration.shares.map(\.id) == [share.id, secondShare.id] && credentialFixture.reads == 0, "renaming preserves source order and never retrieves credentials")
         if CommandLine.arguments.count > 1, let endpoint = URL(string: CommandLine.arguments[1]) {
             let dav = WebDAVShareProvider(root: endpoint, username: "fixture", password: "fixture")
+            try check(PlaybackController.needsNewDelivery(bound: "192.0.2.1", current: "192.0.2.2")
+                      && !PlaybackController.needsNewDelivery(bound: "192.0.2.1", current: nil)
+                      && !PlaybackController.needsNewDelivery(bound: "192.0.2.1", current: "192.0.2.1")
+                      && !PlaybackController.needsNewDelivery(bound: "127.0.0.1", current: "192.0.2.1"),
+                      "Only changed LAN addresses restart delivery")
             let entries = try await dav.list("")
             try check(entries.count == 2, "authenticated WebDAV listing")
             let video = try await dav.playbackURL("Video.mp4")
@@ -263,6 +268,13 @@ private actor AccessProbe: ShareProvider {
             let (data, response) = try await URLSession.shared.data(for: request)
             try check((response as? HTTPURLResponse)?.statusCode == 206 && data == Data(repeating: 42, count: 4096), "authenticated relay distant byte ranges")
             do { _ = try await dav.playbackURL("NoRanges.mp4"); throw NSError(domain: "accepted ignored range", code: 1) } catch ShareError.noRanges { print("PASS explicit download required when ranges ignored") }
+            let replacement = try await relay.replacement(on: "127.0.0.1")
+            var repeated = request
+            repeated.url = replacement.url
+            let (again, reply) = try await URLSession.shared.data(for: repeated)
+            try check(repeated.url != request.url && (reply as? HTTPURLResponse)?.statusCode == 206 && again == data,
+                      "Rebound relay preserves authenticated byte access")
+            replacement.stop()
             let library = NetworkLibraryModel(directory: temporary, providerFactory: { _ in dav })
             let share = try NetworkShare(name: "Test", kind: .webDAV, endpoint: endpoint, connectAutomatically: true)
             library.configuration.shares = [share]

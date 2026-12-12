@@ -241,6 +241,13 @@ public final class HTTPMediaRelay {
         return relay
     }
 
+    /// Rebuild the receiver-facing relay without exporting its authentication or routes.
+    public func replacement(on host: String) async throws -> HTTPMediaRelay {
+        guard server != nil else { throw CancellationError() }
+        return try await Self.start(source: source, credentials: credentials, host: host,
+                                    variant: variant, sourceHeaders: sourceHeaders, readAheadBytes: readAheadBytes)
+    }
+
     /// The input is already localized; metadata reads share its transfer limit
     /// without adding speculative compressed-input blocks to the playback cache.
     static func timelinePreview(source: URL, size: Int64) async throws -> HTTPMediaRelay {
