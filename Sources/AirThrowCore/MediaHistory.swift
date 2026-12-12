@@ -264,11 +264,16 @@ public final class MediaHistoryStore {
         return true
     }
 
-    public func remove(_ id: UUID) {
+    public func remove(_ id: UUID) { removeEntries { $0.id == id } }
+
+    private func removeEntries(where matches: (MediaHistoryEntry) -> Bool) {
         guard !isReadOnly else { return }
         storageError = nil
-        let removed = entries.filter { $0.id == id }
-        entries.removeAll { $0.id == id }; deleteCredentials(for: removed); persist()
+        let removed = entries.filter(matches)
+        guard !removed.isEmpty else { return }
+        entries.removeAll(where: matches)
+        deleteCredentials(for: removed)
+        persist()
     }
     public func togglePin(_ id: UUID) {
         guard !isReadOnly else { return }
@@ -277,20 +282,16 @@ public final class MediaHistoryStore {
         entries.sort(by: Self.precedes)
         persist()
     }
-    public func clear() {
-        guard !isReadOnly else { return }
-        storageError = nil
-        let removed = entries.filter { !$0.isPinned }
-        entries.removeAll { !$0.isPinned }; deleteCredentials(for: removed); persist()
+    public func clearPlaybackHistory() {
+        removeEntries { ($0.kind == .video || $0.kind == .playlist) && !$0.isPinned && !retainedEntryIDs.contains($0.id) }
     }
-    public func clearIncludingPinned() {
-        guard !isReadOnly else { return }
-        storageError = nil
-        let removed = entries; entries = []; deleteCredentials(for: removed); persist()
-    }
+    public func clear() { removeEntries { !$0.isPinned } }
+    public func clearIncludingPinned() { removeEntries { _ in true } }
     private func deleteCredentials(for removed: [MediaHistoryEntry]) {
         if recordingPlaylist { deferredCredentialRemovals.append(contentsOf: removed); return }
-        for reference in Set(removed.compactMap(\.credentialReference)) where !entries.contains(where: { $0.credentialReference == reference }) {
+        let references = Set(removed.compactMap(\.credentialReference))
+        guard !references.isEmpty else { return }
+        for reference in references.subtracting(entries.compactMap(\.credentialReference)) {
             resolvedSources[reference] = nil
             if sessionOnlyReferences.remove(reference) != nil { continue }
             do { try credentials.remove(reference: reference) }

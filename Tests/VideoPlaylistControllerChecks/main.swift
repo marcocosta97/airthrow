@@ -18,7 +18,13 @@ private final class FakeCredentials: MediaHistoryCredentials {
         guard let source = sources[reference] else { throw MediaHistoryCredentialFailure.unavailable }
         return source
     }
-    func remove(reference: String) throws { sources[reference] = nil }
+    var removals = 0
+    var failFirstRemoval = false
+    func remove(reference: String) throws {
+        removals += 1
+        if failFirstRemoval && removals == 1 { throw MediaHistoryCredentialFailure.unavailable }
+        sources[reference] = nil
+    }
 }
 
 @main
@@ -92,9 +98,34 @@ struct VideoPlaylistControllerChecks {
         try controller.deleteVideoPlaylist(first)
         precondition(!controller.videoPlaylists.contains { $0.id == first })
         print("PASS missing references skip safely, all-missing/empty loads preserve the session, entries and playlists delete")
+        try clearHistoryChecks(defaults: defaults)
         try rejectionIntegrityChecks(defaults: defaults)
 
     }
+    @MainActor private static func clearHistoryChecks(defaults: UserDefaults) throws {
+        let credentials = FakeCredentials()
+        let history = MediaHistoryStore(defaults: nil, credentials: credentials)
+        let playlists = VideoPlaylistStore(defaults: nil)
+        let saved = history.record(URL(string: "https://fixture.invalid/saved.mp4")!, title: "Saved", kind: .video)!
+        _ = try playlists.create(name: "Saved", entries: [.init(historyID: saved, title: "Saved")])
+        let pinned = history.record(URL(string: "https://fixture.invalid/pinned.mp4")!, title: "Pinned", kind: .video)!
+        history.togglePin(pinned)
+        for i in 0..<3 {
+            history.record(URL(string: "https://fixture.invalid/\(i).mp4?username=fixture&password=synthetic")!,
+                           title: "Recent", kind: i == 0 ? .playlist : .video)
+        }
+        let controller = PlaybackController(showReceiverWaitingScreen: false, historyStore: history,
+            videoPlaylistStore: playlists, playbackDefaults: defaults, xtreamCatalogDefaults: defaults,
+            integratesWithSystemPlayback: false)
+        defer { controller.shutdown() }
+        credentials.failFirstRemoval = true
+        controller.clearHistory()
+        precondition(Set(controller.history.map(\.id)) == [saved, pinned])
+        precondition(credentials.removals == 3 && credentials.sources.count == 1)
+        precondition(history.storageError != nil && controller.notice == history.storageError)
+        print("PASS batch clear keeps pins and saved videos and reports an early cleanup failure")
+    }
+
     @MainActor private static func rejectionIntegrityChecks(defaults: UserDefaults) throws {
         let credentials = FakeCredentials()
         let history = MediaHistoryStore(defaults: defaults, credentials: credentials)

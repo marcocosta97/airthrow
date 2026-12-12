@@ -702,11 +702,10 @@ final class PlaybackController: ObservableObject {
 
     func clearHistory() {
         guard historyEditingAvailable else { return }
-        for entry in recentPlaybackHistory where !entry.isPinned && !videoPlaylistStore.historyIDs.contains(entry.id) {
-            historyStore.remove(entry.id)
-        }
+        historyStore.clearPlaybackHistory()
         publishHistoryChange()
-        if recentPlaybackHistory.contains(where: { videoPlaylistStore.historyIDs.contains($0.id) }) {
+        let retained = videoPlaylistStore.historyIDs
+        if historyStore.storageError == nil, recentPlaybackHistory.contains(where: { retained.contains($0.id) }) {
             notice = "Saved playlist videos remain in History. Remove a video individually to make its playlist references unavailable."
         }
     }
